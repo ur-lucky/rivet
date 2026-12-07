@@ -1,0 +1,74 @@
+name: Test and release
+on:
+  pull_request:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            platform: windows-x86_64
+            suffix: .exe
+          - os: ubuntu-22.04
+            platform: linux-x86_64
+          - os: macos-15
+            platform: macos-aarch64
+          - os: macos-15-intel
+            platform: macos-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - run: python tests/workflow.py --binary target/release/rivet${{ matrix.suffix }}
+      - name: Package native executable
+        shell: python
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          BINARY: rivet${{ matrix.suffix }}
+        run: |
+          import os, pathlib, zipfile
+          binary = pathlib.Path("target/release", os.environ["BINARY"])
+          with zipfile.ZipFile("rivet-" + os.environ["PLATFORM"] + ".zip", "w", zipfile.ZIP_DEFLATED) as archive:
+              archive.write(binary, binary.name)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rivet-${{ matrix.platform }}
+          path: rivet-*.zip
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          python -c 'import os, tomllib; assert "v" + tomllib.load(open("Cargo.toml", "rb"))["package"]["version"] == os.environ["TAG"]'
+          cd dist
+          sha256sum *.zip > SHA256SUMS
+          gh release create "$TAG" --verify-tag --title "Rivet $TAG" --generate-notes *.zip SHA256SUMS
