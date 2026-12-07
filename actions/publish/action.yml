@@ -1,0 +1,29 @@
+name: Rivet publish
+description: Publish the selected place files using Rivet.
+inputs:
+  environment:
+    description: Rivet environment declared by the project configuration.
+    required: true
+  config:
+    description: Path to the project configuration, relative to working-directory.
+    required: false
+  working-directory:
+    description: Directory from which to run Rivet.
+    required: false
+    default: '.'
+  place:
+    description: Configured place key. Omit to use the full configured target selection.
+    required: false
+  file:
+    description: Path to a built .rbxl or .rbxlx for a single target.
+    required: false
+outputs:
+  status:
+    description: Result of the Rivet step (success, build_required, recovery_required, or failed).
+  exit-code:
+    description: Numeric exit code of this step.
+  release-id:
+    description: ID of the release completed by this command, or empty when no release was created.
+runs:
+  using: node24
+  main: index.cjs

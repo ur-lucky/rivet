@@ -9,6 +9,8 @@ rivet init --format yaml --env production --universe-id 123 --place-id 456
 
 Supply your existing Roblox IDs. Set `RIVET_API_KEY_PRODUCTION` in the shell or CI environment. Rivet looks for `RIVET_API_KEY_<ENV>` first, then `ROBLOX_API_KEY`. Grant access to the target game and the operations used by its configuration. For place publication, Roblox documents a user-owned key with `universe:publish`, including for group-owned games. [Publishing guide](https://create.roblox.com/docs/cloud/guides/usage-place-publishing)
 
+Use the [reusable GitHub Actions](actions/README.md) to provision, deploy, publish, or roll back from your own workflows.
+
 ## Release a game
 
 1. Run `rivet plan --env production` to see live catalog, listing, and place differences.
