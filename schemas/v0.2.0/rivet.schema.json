@@ -1,0 +1,580 @@
+{
+  "$schema": "http://json-schema.org/draft-04/schema#",
+  "title": "Rivet 0.2.0 project configuration",
+  "type": "object",
+  "description": "Authoring schema for a Rivet project or include fragment. Rivet checks required IDs, names, and bindings after merging the selected environment.",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Editor schema location. Rivet treats this as per-file metadata."
+    },
+    "schemaVersion": {
+      "type": "integer",
+      "enum": [
+        1
+      ],
+      "description": "Rivet configuration format version."
+    },
+    "include": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "A config file relative to the including file."
+      },
+      "description": "Explicit config fragments, merged before selecting an environment."
+    },
+    "environments": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/environment"
+      },
+      "description": "Named deployment environments selected by --env."
+    },
+    "universeId": {
+      "$ref": "#/definitions/id"
+    },
+    "startPlace": {
+      "type": "string",
+      "description": "Key of the existing Roblox start place in places."
+    },
+    "places": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/place"
+      },
+      "description": "Place keys used by the CLI and generated module. A deploy place selection limits uploads. Catalog and settings reconciliation covers the environment."
+    },
+    "products": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/product"
+      },
+      "description": "Developer products by stable in-game key."
+    },
+    "gamePasses": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/pass"
+      },
+      "description": "Game passes by stable in-game key."
+    },
+    "badges": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/definitions/badge"
+      },
+      "description": "Badges by stable in-game key."
+    },
+    "subscriptions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "description": "Existing Roblox subscription ID."
+      },
+      "description": "Existing subscriptions exposed by code generation."
+    },
+    "listing": {
+      "$ref": "#/definitions/listing"
+    },
+    "settings": {
+      "$ref": "#/definitions/settings"
+    },
+    "state": {
+      "$ref": "#/definitions/state"
+    },
+    "backup": {
+      "$ref": "#/definitions/backup"
+    },
+    "codegen": {
+      "$ref": "#/definitions/codegen"
+    }
+  },
+  "definitions": {
+    "id": {
+      "description": "Roblox ID. A quoted decimal string preserves large IDs in every editor.",
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        {
+          "type": "integer",
+          "minimum": 1
+        }
+      ]
+    },
+    "translation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Localized display name."
+        },
+        "description": {
+          "type": "string",
+          "description": "Localized description."
+        },
+        "icon": {
+          "type": "string",
+          "description": "Localized icon file relative to the main config."
+        }
+      }
+    },
+    "product": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Roblox display name. Required after includes and environment overrides are merged."
+        },
+        "description": {
+          "type": "string",
+          "description": "Description shown on Roblox."
+        },
+        "icon": {
+          "type": "string",
+          "description": "Local icon file relative to the main config."
+        },
+        "movedFrom": {
+          "type": "string",
+          "description": "Previous Rivet key. Keeps the existing Roblox ID through a rename."
+        },
+        "translations": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/translation"
+          },
+          "description": "Translations by language code."
+        },
+        "price": {
+          "type": "integer",
+          "description": "Price in Robux.",
+          "minimum": 0
+        },
+        "onSale": {
+          "type": "boolean",
+          "description": "Provision reserves new items off sale. Set true to activate during deploy. Omit to preserve an existing item's sale status."
+        },
+        "managedPricing": {
+          "type": "boolean",
+          "description": "Enable Roblox managed pricing for this item."
+        },
+        "retired": {
+          "type": "boolean",
+          "description": "Take this product off sale while retaining its ID for receipts."
+        }
+      }
+    },
+    "pass": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Roblox display name. Required after includes and environment overrides are merged."
+        },
+        "description": {
+          "type": "string",
+          "description": "Description shown on Roblox."
+        },
+        "icon": {
+          "type": "string",
+          "description": "Local icon file relative to the main config."
+        },
+        "movedFrom": {
+          "type": "string",
+          "description": "Previous Rivet key. Keeps the existing Roblox ID through a rename."
+        },
+        "translations": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/translation"
+          },
+          "description": "Translations by language code."
+        },
+        "price": {
+          "type": "integer",
+          "description": "Price in Robux.",
+          "minimum": 0
+        },
+        "onSale": {
+          "type": "boolean",
+          "description": "Provision reserves new items off sale. Set true to activate during deploy. Omit to preserve an existing item's sale status."
+        },
+        "managedPricing": {
+          "type": "boolean",
+          "description": "Enable Roblox managed pricing for this item."
+        },
+        "trials": {
+          "type": "boolean",
+          "description": "Enable trials for this pass."
+        }
+      }
+    },
+    "badge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Roblox display name. Required after includes and environment overrides are merged."
+        },
+        "description": {
+          "type": "string",
+          "description": "Description shown on Roblox."
+        },
+        "icon": {
+          "type": "string",
+          "description": "Local icon file relative to the main config."
+        },
+        "movedFrom": {
+          "type": "string",
+          "description": "Previous Rivet key. Keeps the existing Roblox ID through a rename."
+        },
+        "translations": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/translation"
+          },
+          "description": "Translations by language code."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Provision reserves badges disabled. Set true to enable during deploy."
+        }
+      }
+    },
+    "place": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "placeId": {
+          "$ref": "#/definitions/id"
+        },
+        "file": {
+          "type": "string",
+          "description": "External .rbxl or .rbxlx build. Paths are relative to the main config and can contain {env}."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name for this place."
+        },
+        "description": {
+          "type": "string",
+          "description": "Description for this place."
+        },
+        "serverSize": {
+          "type": "integer",
+          "description": "Maximum players per server. Overrides settings.serverSize.",
+          "minimum": 0
+        },
+        "icon": {
+          "type": "string",
+          "description": "Local icon file for this place."
+        },
+        "gallery": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "file": {
+                "type": "string",
+                "description": "Local gallery image."
+              },
+              "altText": {
+                "type": "string",
+                "description": "Accessible image description."
+              }
+            },
+            "required": [
+              "file"
+            ]
+          },
+          "description": "Ordered detail-page images. Declaring the list owns the full gallery. An empty list clears it."
+        }
+      }
+    },
+    "link": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Visible link title."
+        },
+        "uri": {
+          "type": "string",
+          "description": "Destination URL."
+        }
+      },
+      "required": [
+        "title",
+        "uri"
+      ]
+    },
+    "socialLinks": {
+      "type": "object",
+      "description": "Owns the complete social link list. Omit to leave it unmanaged. An empty map clears all links. An environment override replaces the whole map.",
+      "additionalProperties": false,
+      "properties": {
+        "facebook": {
+          "$ref": "#/definitions/link"
+        },
+        "twitter": {
+          "$ref": "#/definitions/link"
+        },
+        "youtube": {
+          "$ref": "#/definitions/link"
+        },
+        "twitch": {
+          "$ref": "#/definitions/link"
+        },
+        "discord": {
+          "$ref": "#/definitions/link"
+        },
+        "robloxGroup": {
+          "$ref": "#/definitions/link"
+        },
+        "guilded": {
+          "$ref": "#/definitions/link"
+        }
+      }
+    },
+    "listing": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Experience title displayed on its start place."
+        },
+        "description": {
+          "type": "string",
+          "description": "Experience description."
+        },
+        "titlePrefix": {
+          "type": "string",
+          "description": "Prefix for the experience title in this environment."
+        },
+        "genre": {
+          "type": "string",
+          "description": "Report differences for manual changes in Creator Dashboard."
+        },
+        "subgenre": {
+          "type": "string",
+          "description": "Report differences for manual changes in Creator Dashboard."
+        },
+        "translations": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/translation"
+          },
+          "description": "Translations by language code."
+        },
+        "socialLinks": {
+          "$ref": "#/definitions/socialLinks"
+        },
+        "homeThumbnails": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "description": "Local Home thumbnail image."
+                  }
+                },
+                "required": [
+                  "file"
+                ]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "videoAssetId": {
+                    "$ref": "#/definitions/id"
+                  }
+                },
+                "required": [
+                  "videoAssetId"
+                ]
+              }
+            ]
+          },
+          "description": "Complete Home thumbnail set. Omit to leave unmanaged. Replacements wait for moderation.",
+          "maxItems": 5
+        }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "devices": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "desktop",
+              "mobile",
+              "tablet",
+              "console",
+              "vr"
+            ]
+          },
+          "description": "Complete list of supported devices."
+        },
+        "voiceChat": {
+          "type": "boolean",
+          "description": "Enable experience voice chat."
+        },
+        "privateServerPrice": {
+          "type": "integer",
+          "description": "Private server price in Robux. Changing an existing price requires explicit CLI acceptance.",
+          "minimum": 0
+        },
+        "serverSize": {
+          "type": "integer",
+          "description": "Default player capacity for all places.",
+          "minimum": 0
+        },
+        "restartAfterPublish": {
+          "type": "boolean",
+          "description": "Restart servers after all targeted places publish successfully."
+        }
+      }
+    },
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "backend": {
+          "type": "string",
+          "description": "Shared checkpoint storage. Defaults to local or to S3 when bucket is supplied.",
+          "enum": [
+            "local",
+            "s3",
+            "gist"
+          ]
+        },
+        "gistId": {
+          "type": "string",
+          "description": "Gist ID. Can also be supplied via RIVET_GIST_ID."
+        },
+        "bucket": {
+          "type": "string",
+          "description": "S3-compatible bucket name."
+        },
+        "region": {
+          "type": "string",
+          "description": "Bucket region."
+        },
+        "prefix": {
+          "type": "string",
+          "description": "Object key prefix."
+        },
+        "endpoint": {
+          "type": "string",
+          "description": "S3-compatible service endpoint."
+        }
+      }
+    },
+    "backup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "beforePublish": {
+          "type": "boolean",
+          "description": "Download the previously published place files before uploading. Rollback normally uses recorded Roblox versions."
+        },
+        "directory": {
+          "type": "string",
+          "description": "Directory for optional downloaded files and manifests."
+        }
+      }
+    },
+    "codegen": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Generated Luau module. Defaults to src/shared/deployment.luau. Use {env} for parallel builds."
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "description": "Per-environment bindings and overrides. Omitted fields inherit shared values. Arrays and socialLinks replace the inherited collection.",
+      "additionalProperties": false,
+      "properties": {
+        "universeId": {
+          "$ref": "#/definitions/id"
+        },
+        "startPlace": {
+          "type": "string",
+          "description": "Key of the existing Roblox start place in places."
+        },
+        "places": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/place"
+          },
+          "description": "Place keys used by the CLI and generated module. A deploy place selection limits uploads. Catalog and settings reconciliation covers the environment."
+        },
+        "products": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/product"
+          },
+          "description": "Developer products by stable in-game key."
+        },
+        "gamePasses": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/pass"
+          },
+          "description": "Game passes by stable in-game key."
+        },
+        "badges": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/badge"
+          },
+          "description": "Badges by stable in-game key."
+        },
+        "subscriptions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "description": "Existing Roblox subscription ID."
+          },
+          "description": "Existing subscriptions exposed by code generation."
+        },
+        "listing": {
+          "$ref": "#/definitions/listing"
+        },
+        "settings": {
+          "$ref": "#/definitions/settings"
+        },
+        "state": {
+          "$ref": "#/definitions/state"
+        },
+        "backup": {
+          "$ref": "#/definitions/backup"
+        },
+        "codegen": {
+          "$ref": "#/definitions/codegen"
+        }
+      }
+    }
+  }
+}

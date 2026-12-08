@@ -4,9 +4,60 @@ use crate::{
     state::{Store, hash},
 };
 use anyhow::{Context, Result, ensure};
-use reqwest::{Method, blocking::multipart::Form};
+use reqwest::{
+    Method,
+    blocking::{RequestBuilder, multipart::Form},
+};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs};
+
+fn retryable_image_error(error: &Value) -> bool {
+    // Roblox operations use google.rpc.Status (numeric code or symbolic status).
+    let transient = |value: &Value| {
+        matches!(
+            value.as_u64(),
+            Some(4 | 8 | 10 | 13 | 14 | 429 | 500 | 502 | 503 | 504)
+        ) || matches!(
+            value.as_str(),
+            Some(
+                "DEADLINE_EXCEEDED" | "RESOURCE_EXHAUSTED" | "ABORTED" | "INTERNAL" | "UNAVAILABLE"
+            )
+        )
+    };
+    transient(&error["code"]) || transient(&error["status"])
+}
+
+fn submit_artwork(
+    s: &mut Store,
+    c: &Cloud,
+    key: &str,
+    file: &str,
+    request: RequestBuilder,
+) -> Result<Value> {
+    s.data
+        .media
+        .insert(key.to_owned(), json!({"submitting":true,"file":file}));
+    s.save()?;
+    match c.send(request) {
+        Err(e) if crate::cloud::rejected(&e) => {
+            s.data.media.remove(key);
+            s.save()?;
+            Err(e)
+        }
+        other => {
+            other.with_context(|| format!("uploading {file}; inspect {key} with rivet recover"))
+        }
+    }
+}
+
+fn deferred(entry: &Value, key: &str, file: &str) -> bool {
+    if entry["submitting"] == true {
+        println!("defer artwork {file}: submission outcome unknown for {key}; run rivet recover");
+        return true;
+    }
+    false
+}
+
 fn image_asset(
     p: &Project,
     s: &mut Store,
@@ -22,7 +73,17 @@ fn image_asset(
     if let Some(asset) = entry["approved"].as_str() {
         return Ok(Some(asset.into()));
     }
-    if entry.is_null() {
+    if deferred(&entry, &key, file) {
+        return Ok(None);
+    }
+    let failed = &entry["failed"];
+    if !failed.is_null()
+        && (!retryable_image_error(failed) || s.failed_images_this_run.contains(&key))
+    {
+        println!("defer artwork {file}: {failed}");
+        return Ok(None);
+    }
+    if entry.is_null() || !failed.is_null() {
         println!("upload image {file}");
         if plan {
             return Ok(None);
@@ -33,8 +94,18 @@ fn image_asset(
             json!({"userId":owner["user"].as_str().context("universe owner missing")?.trim_start_matches("users/")})
         };
         let form=Cloud::asset_form(&json!({"assetType":"Image","displayName":path.file_stem().unwrap_or_default().to_string_lossy(),"description":"","creationContext":{"creator":creator,"assetPrivacy":"OpenUse"}}))?.part("fileContent",image_part(&path)?);
-        let result = c.send(c.request(Method::POST, "/assets/v1/assets").multipart(form))?;
-        entry = json!({"op":result["path"].as_str().context("missing image operation")?});
+        let result = submit_artwork(
+            s,
+            c,
+            &key,
+            file,
+            c.request(Method::POST, "/assets/v1/assets").multipart(form),
+        )?;
+        let operation = result["path"]
+            .as_str()
+            .filter(|op| crate::cloud::valid_operation(op))
+            .context("image upload returned no usable operation ID; run rivet recover")?;
+        entry = json!({"op":operation});
         s.data.media.insert(key.clone(), entry.clone());
         s.save()?;
     }
@@ -44,6 +115,11 @@ fn image_asset(
         let op = c.operation(entry["op"].as_str().context("missing upload operation")?)?;
         if !op["error"].is_null() {
             println!("artwork {file} failed: {}", op["error"]);
+            if !plan {
+                s.failed_images_this_run.insert(key.clone());
+                s.data.media.insert(key, json!({"failed":op["error"]}));
+                s.save()?;
+            }
             return Ok(None);
         }
         if op["done"] != true {
@@ -127,15 +203,7 @@ pub fn place(
     }
     Ok(())
 }
-pub fn home(p: &Project, s: &mut Store, c: &Cloud, images: &[HomeImage], plan: bool) -> Result<()> {
-    ensure!(
-        images.len() <= 5,
-        "Home supports up to five active thumbnails"
-    );
-    let base = format!(
-        "/thumbnail-personalization-api/v1/universes/{}",
-        p.universe()
-    );
+fn home_thumbnails(c: &Cloud, base: &str) -> Result<Vec<Value>> {
     let mut thumbnails = vec![];
     let mut cursor = String::new();
     let mut seen = BTreeSet::new();
@@ -157,6 +225,43 @@ pub fn home(p: &Project, s: &mut Store, c: &Cloud, images: &[HomeImage], plan: b
         ensure!(seen.insert(next.to_owned()), "repeated Home cursor");
         cursor = next.into();
     }
+    Ok(thumbnails)
+}
+
+pub fn recover_artwork(p: &Project, c: &Cloud, key: &str, remote: &str) -> Result<Value> {
+    if key.starts_with("image/") {
+        let asset_id = id(&json!(remote))?;
+        let asset = c.get(&format!("/assets/v1/assets/{asset_id}"))?;
+        ensure!(
+            id(&asset["assetId"])? == asset_id && asset["assetType"] == "Image",
+            "expected a Roblox image asset with ID {asset_id}"
+        );
+        return Ok(json!({"asset":asset_id}));
+    }
+    ensure!(key.starts_with("home/"), "unknown artwork checkpoint {key}");
+    let base = format!(
+        "/thumbnail-personalization-api/v1/universes/{}",
+        p.universe()
+    );
+    ensure!(
+        home_thumbnails(c, &base)?.iter().any(
+            |row| row["homepageThumbnailId"] == remote && row["moderationStatus"] == "Approved"
+        ),
+        "no approved Home thumbnail {remote} in this universe"
+    );
+    Ok(json!({"id":remote}))
+}
+
+pub fn home(p: &Project, s: &mut Store, c: &Cloud, images: &[HomeImage], plan: bool) -> Result<()> {
+    ensure!(
+        images.len() <= 5,
+        "Home supports up to five active thumbnails"
+    );
+    let base = format!(
+        "/thumbnail-personalization-api/v1/universes/{}",
+        p.universe()
+    );
+    let thumbnails = home_thumbnails(c, &base)?;
     let mut desired = BTreeSet::new();
     for image in images {
         match image {
@@ -185,6 +290,9 @@ pub fn home(p: &Project, s: &mut Store, c: &Cloud, images: &[HomeImage], plan: b
                     desired.insert(hid.into());
                     continue;
                 }
+                if deferred(&entry, &key, file) {
+                    continue;
+                }
                 let op = if let Some(op) = entry["op"].as_str() {
                     op.into()
                 } else {
@@ -192,15 +300,21 @@ pub fn home(p: &Project, s: &mut Store, c: &Cloud, images: &[HomeImage], plan: b
                     if plan {
                         continue;
                     }
-                    let r = c.send(
+                    let r = submit_artwork(
+                        s,
+                        c,
+                        &key,
+                        file,
                         c.request(Method::POST, &format!("{base}/thumbnails/uploads"))
                             .multipart(Form::new().part("files", image_part(&path)?)),
                     )?;
                     let op = r["fileToOperationIdDict"]
                         .as_object()
+                        .filter(|entries| entries.len() == 1)
                         .and_then(|m| m.values().next())
                         .and_then(Value::as_str)
-                        .context("missing Home upload operation")?
+                        .filter(|op| !op.trim().is_empty())
+                        .context("Home upload returned no usable operation ID; run rivet recover")?
                         .to_owned();
                     s.data.media.insert(key.clone(), json!({"op":op}));
                     s.save()?;

@@ -1,0 +1,148 @@
+# yaml-language-server: $schema=../../schemas/v0.3.0/rivet.schema.json
+# In a game initialized with Rivet, use ./rivet-editor/v0.3.0/rivet.schema.json above.
+# Rivet v0.3.0 — Skyrail Sprint. Replace the example IDs, URLs and file paths.
+schemaVersion: 1
+startPlace: lobby
+
+# Optional: move coins500 below into extra-products.yaml and set include: [extra-products.yaml].
+include: []
+
+# Rivet writes this module before your external build and adds it to .gitignore.
+codegen:
+  path: "src/generated/{env}/deployment.luau"
+
+listing:
+  name: Skyrail Sprint
+  description: Race your friends across the rooftops and catch the last train.
+  # Rivet reports genre differences for review in Creator Dashboard.
+  genre: Obby & Platformer
+  subgenre: Classic Obby
+  translations:
+    fr:
+      name: Course sur les toits
+      description: Traverse les toits avec tes amis pour attraper le dernier train.
+      icon: art/fr/experience-icon.png
+  # Declaring this map makes it the complete set of social links for the experience.
+  socialLinks:
+    discord: { title: Community, uri: "https://discord.gg/your-invite" }
+    youtube: { title: Trailers, uri: "https://www.youtube.com/@YourStudio" }
+    robloxGroup: { title: Studio, uri: "https://www.roblox.com/groups/12345678" }
+    # Other keys recognized by v0.3.0, shown as alternatives:
+    # facebook: { title: News, uri: "https://www.facebook.com/YourStudio" }
+    # twitter: { title: Updates, uri: "https://twitter.com/YourStudio" }
+    # twitch: { title: Streams, uri: "https://www.twitch.tv/YourStudio" }
+    # guilded: { title: Community, uri: "https://www.guilded.gg/YourStudio" }
+  homeThumbnails:
+    - file: art/home/rooftop-race.png
+    - videoAssetId: "12345678901234"  # An existing, approved Home video.
+
+settings:
+  devices: [desktop, mobile, tablet, console, vr]
+  voiceChat: true
+  privateServerPrice: 50              # Robux.
+  serverSize: 24                      # Default capacity for each place.
+  restartAfterPublish: false
+
+places:
+  lobby:
+    file: "dist/{env}/lobby.rbxl"
+    icon: art/experience-icon.png
+    gallery:                          # Detail-page display order.
+      - file: art/gallery/station.png
+        altText: Players lining up at the starting gate
+      - file: art/gallery/roof.png
+        altText: Two racers jumping between rooftops
+  race:
+    name: Rooftop Circuit
+    description: An eight-player race across the skyline.
+    file: "dist/{env}/race.rbxlx"
+    serverSize: 8
+
+gamePasses:
+  vip:
+    name: VIP Lounge
+    description: Unlock the station lounge and its shortcuts.
+    price: 150
+    managedPricing: false
+    trials: true
+    icon: art/passes/vip.png
+    translations:
+      fr:
+        name: Salon VIP
+        description: Accède au salon de la gare et à ses raccourcis.
+        icon: art/fr/vip.png
+
+products:
+  coins100:                           # Used in-game as deployment.products.coins100.
+    name: 100 Coins
+    description: Add 100 coins to your wallet.
+    price: 25
+    managedPricing: false
+    icon: art/products/coins-100.png
+    # movedFrom: smallCoinPack        # Uncomment when renaming a previously bound key.
+    translations:
+      fr:
+        name: 100 pièces
+        description: Ajoute 100 pièces à ton portefeuille.
+        icon: art/fr/coins-100.png
+
+  coins500:
+    name: 500 Coins
+    description: Add 500 coins to your wallet.
+    price: 100
+
+  oldCoinPackBonus:
+    name: Legacy Coin Bonus
+    description: Kept for receipt handling.
+    # No price: deploy keeps this product off sale and codegen retains its ID.
+
+badges:
+  firstFinish:
+    name: First Finish
+    description: Complete your first rooftop race.
+    enabled: true
+    icon: art/badges/first-finish.png
+    translations:
+      fr:
+        name: Première arrivée
+        description: Termine ta première course sur les toits.
+        icon: art/fr/first-finish.png
+
+environments:
+  dev:
+    universeId: "1111111111"
+    places:
+      lobby: { placeId: "11111111111" }
+      race:  { placeId: "11111111112" }
+    subscriptions: { commuterClub: "EXP-1111111111111111111" }
+    listing:
+      titlePrefix: "[DEV]"
+      socialLinks: {}                 # Clear links in the dev experience.
+    settings:
+      voiceChat: false
+      privateServerPrice: 0
+    products:
+      coins100: { price: null }        # Clear the shared price only in dev. The receipt ID stays in codegen.
+    state: { backend: local }         # The default when state is omitted.
+
+  production:
+    universeId: "2222222222"
+    places:
+      lobby: { placeId: "22222222221" }
+      race:  { placeId: "22222222222" }
+    subscriptions: { commuterClub: "EXP-2222222222222222222" }
+    backup:
+      beforePublish: true
+      directory: dist/rivet-backups
+    state:
+      backend: s3
+      bucket: your-studio-rivet-state
+      region: us-east-1
+      prefix: skyrail-sprint
+      endpoint: "https://s3.us-east-1.amazonaws.com"
+
+    # For GitHub Gist state, replace the entire S3 state block above with:
+    # state:
+    #   backend: gist
+    #   gistId: "0123456789abcdef0123456789abcdef"  # Or omit and set RIVET_GIST_ID.
+    # Set RIVET_GIST_TOKEN in the shell or CI secrets.

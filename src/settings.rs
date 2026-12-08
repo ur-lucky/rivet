@@ -121,25 +121,21 @@ pub fn translations(
     }
     Ok(())
 }
-fn diff(mut desired: Fields<String, Value>, live: &Value, label: &str) -> Fields<String, Value> {
-    desired.retain(|k, v| {
-        let changed = live[k] != *v;
-        if changed {
-            println!("update {label}.{k}: {} -> {v}", live[k]);
-        }
-        changed
-    });
-    desired
-}
-pub fn sync(p: &Project, s: &mut Store, c: &Cloud, plan: bool, accept_price: bool) -> Result<()> {
+pub fn verified_universe(p: &Project, c: &Cloud) -> Result<Value> {
     let u = p.universe();
-    let url = format!("/cloud/v2/universes/{u}");
-    let universe = c.get(&url)?;
+    let universe = c.universe(&u)?;
     let root_id = id(&p.places[&p.start_place].place_id)?;
     ensure!(
         universe["rootPlace"].as_str() == Some(&format!("universes/{u}/places/{root_id}")),
         "configured startPlace does not match Roblox rootPlace"
     );
+    Ok(universe)
+}
+
+pub fn sync(p: &Project, s: &mut Store, c: &Cloud, plan: bool, accept_price: bool) -> Result<()> {
+    let u = p.universe();
+    let url = format!("/cloud/v2/universes/{u}");
+    let mut universe = verified_universe(p, c)?;
     if plan {
         println!("visibility (Dashboard): {}", universe["visibility"]);
     }
@@ -176,16 +172,24 @@ pub fn sync(p: &Project, s: &mut Store, c: &Cloud, plan: bool, accept_price: boo
         }
     }
     if let Some(links) = &p.listing.social_links {
+        if plan {
+            if links.is_empty() {
+                println!("socialLinks is empty: clear all experience social links.");
+            } else {
+                println!("socialLinks manages the full list: remove any unlisted links.");
+            }
+        }
         for k in SOCIALS {
             let field = format!("{k}SocialLink");
             let desired = json!(links.get(k));
             if desired.is_null() && universe[&field]["uri"].as_str().unwrap_or("").is_empty() {
-                continue;
+                universe[&field] = Value::Null;
             }
             f.insert(field, desired);
         }
     }
-    let fields = diff(f, &universe, "universe");
+    let resource = format!("universe/{u}");
+    let fields = s.field_changes(&resource, "universe", &f, &universe);
     if !plan && !fields.is_empty() {
         ensure!(
             accept_price
@@ -195,11 +199,14 @@ pub fn sync(p: &Project, s: &mut Store, c: &Cloud, plan: bool, accept_price: boo
         );
         c.patch_fields(&url, &fields)?;
     }
+    if !plan {
+        s.record_fields(resource, f)?;
+    }
     translations(p, s, c, "games", &u, &p.listing.translations, plan)?;
     for (k, place) in &p.places {
         let pid = id(&place.place_id)?;
         let url = format!("/cloud/v2/universes/{u}/places/{pid}");
-        let live = c.get(&url)?;
+        let live = c.place(&u, &pid)?;
         ensure!(
             live["path"] == url.trim_start_matches("/cloud/v2/"),
             "unverified place {k}"
@@ -234,9 +241,13 @@ pub fn sync(p: &Project, s: &mut Store, c: &Cloud, plan: bool, accept_price: boo
         if let Some(v) = place.server_size.or(p.settings.server_size) {
             f.insert("serverSize".into(), json!(v));
         }
-        let fields = diff(f, &live, k);
+        let resource = format!("place/{pid}");
+        let fields = s.field_changes(&resource, k, &f, &live);
         if !plan && !fields.is_empty() {
             c.patch_fields(&url, &fields)?;
+        }
+        if !plan {
+            s.record_fields(resource, f)?;
         }
         crate::media::place(p, s, c, place, &pid, &universe, plan)?;
     }

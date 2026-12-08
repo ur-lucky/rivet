@@ -28,6 +28,36 @@ impl Kind {
             Self::Badge => "id",
         }
     }
+    fn icon_id(self, row: &Value) -> Option<String> {
+        let field = match self {
+            Self::Pass => "iconAssetId",
+            Self::Product => "iconImageAssetId",
+            Self::Badge => "iconImageId",
+        };
+        id(&row[field]).ok()
+    }
+    fn confirmed_icon(
+        self,
+        c: &Cloud,
+        universe: &str,
+        remote: &str,
+        response: &Value,
+    ) -> Result<String> {
+        if let Some(asset) = self.icon_id(response) {
+            return Ok(asset);
+        }
+        let row = if self.badge() {
+            badge_by_id(c, universe, remote)?
+        } else {
+            c.get(&format!("{}/{remote}/creator", self.base(universe)))?
+        };
+        self.icon_id(&row).with_context(|| {
+            format!(
+                "Roblox did not confirm the icon ID for {} {remote}",
+                self.key()
+            )
+        })
+    }
     pub fn segment(self) -> &'static str {
         match self {
             Self::Pass => "game-passes",
@@ -100,6 +130,16 @@ pub fn list(c: &Cloud, u: &str, kind: Kind) -> Result<Vec<Value>> {
     }
     Ok(out)
 }
+fn badge_by_id(c: &Cloud, universe: &str, remote: &str) -> Result<Value> {
+    let badge_id = id(&json!(remote))?;
+    let badge = c.public("badges", &format!("/v1/badges/{badge_id}"))?;
+    ensure!(
+        id(&badge["id"])? == badge_id && id(&badge["awardingUniverse"]["id"])? == universe,
+        "badge {remote} does not belong to universe {universe}"
+    );
+    Ok(badge)
+}
+
 pub fn adopt(
     p: &Project,
     s: &mut Store,
@@ -108,22 +148,39 @@ pub fn adopt(
     key: &str,
     remote: &str,
 ) -> Result<()> {
-    ensure!(
-        kind.items(p).contains_key(key),
-        "declare {}.{key} in config first",
-        kind.key()
-    );
-    let live = list(c, &p.universe(), kind)?;
-    ensure!(
-        live.iter()
-            .any(|v| id(&v[kind.id_field()]).as_deref().ok() == Some(remote)),
-        "ID is absent from this universe catalog"
-    );
+    let item = kind
+        .items(p)
+        .get(key)
+        .with_context(|| format!("declare {}.{key} in config first", kind.key()))?;
+    if kind.badge() {
+        badge_by_id(c, &p.universe(), remote)?;
+    } else {
+        let live = list(c, &p.universe(), kind)?;
+        ensure!(
+            live.iter()
+                .any(|v| id(&v[kind.id_field()]).as_deref().ok() == Some(remote)),
+            "ID is absent from this universe catalog"
+        );
+    }
     let bindings = s.data.bindings.entry(kind.key().into()).or_default();
     ensure!(
         !bindings.contains_key(key) && !bindings.values().any(|b| b.id == remote),
         "key or ID is already bound"
     );
+    let label = format!("{}.{key}", kind.key());
+    if let Some(old) = &item.moved_from {
+        let old_label = format!("{}.{old}", kind.key());
+        ensure!(
+            !bindings.contains_key(old),
+            "{old_label} is already bound; provision the rename"
+        );
+        ensure!(
+            !(s.data.pending_creates.contains_key(&label)
+                && s.data.pending_creates.contains_key(&old_label)),
+            "rename collision between {old_label} and {label}"
+        );
+        s.data.pending_creates.remove(&old_label);
+    }
     bindings.insert(
         key.into(),
         Binding {
@@ -131,9 +188,7 @@ pub fn adopt(
             ..Binding::default()
         },
     );
-    s.data
-        .pending_creates
-        .remove(&format!("{}.{key}", kind.key()));
+    s.data.pending_creates.remove(&label);
     s.data.needs_codegen = true;
     s.save()
 }
@@ -151,12 +206,7 @@ fn fields(kind: Kind, v: &Catalog, reserve: bool, creating: bool) -> Fields<Stri
             );
         }
     } else {
-        if creating || v.on_sale.is_some() || v.price.is_some() || v.retired {
-            f.insert(
-                "isForSale".into(),
-                json!(!reserve && !v.retired && v.on_sale.unwrap_or(v.price.is_some())),
-            );
-        }
+        f.insert("isForSale".into(), json!(!reserve && v.price.is_some()));
         if let Some(x) = v.price {
             f.insert("price".into(), json!(x));
         }
@@ -186,34 +236,65 @@ pub fn sync(
     plan: bool,
     reserve: bool,
     mut budget: u64,
-) -> Result<bool> {
+) -> Result<()> {
     let u = p.universe();
     let mut free_badges = None;
-    let mut new_ids = false;
     for kind in [Kind::Pass, Kind::Product, Kind::Badge] {
         let items = kind.items(p);
         if items.is_empty() {
             continue;
         }
-        let live = list(c, &u, kind)?;
+        let mut listed = None;
         let key = kind.key();
         for (name, item) in items {
             let label = format!("{key}.{name}");
+            if let Some(old) = &item.moved_from {
+                let old_label = format!("{key}.{old}");
+                if s.data.pending_creates.contains_key(&old_label) {
+                    let bindings = s.data.bindings.get(key);
+                    ensure!(
+                        !s.data.pending_creates.contains_key(&label)
+                            && !bindings
+                                .is_some_and(|b| b.contains_key(name) || b.contains_key(old)),
+                        "rename collision between {old_label} and {label}; resolve the existing bindings and checkpoints"
+                    );
+                    if plan {
+                        bail!(
+                            "uncertain create for {old_label}; provision will move the checkpoint to {label} for recovery"
+                        );
+                    }
+                    let original_name = s.data.pending_creates.remove(&old_label).unwrap();
+                    s.data.pending_creates.insert(label.clone(), original_name);
+                    s.save()?;
+                    bail!(
+                        "uncertain create moved from {old_label} to {label}; run rivet recover before retrying"
+                    );
+                }
+            }
             let bindings = s.data.bindings.entry(key.into()).or_default();
             if let Some(old) = &item.moved_from
                 && bindings.contains_key(old)
             {
-                ensure!(!bindings.contains_key(name), "rename collision {label}");
+                ensure!(
+                    !bindings.contains_key(name) && !s.data.pending_creates.contains_key(&label),
+                    "rename collision {label}"
+                );
                 let b = bindings.remove(old).unwrap();
                 println!("move {key}.{old} to {label}");
                 bindings.insert(name.clone(), b);
-                new_ids = true;
                 if !plan {
                     s.data.needs_codegen = true;
                     s.save()?;
                 }
             }
             let binding = s.data.bindings[key].get(name).cloned();
+            if reserve && binding.is_some() {
+                continue;
+            }
+            if (binding.is_none() || !kind.badge()) && listed.is_none() {
+                listed = Some(list(c, &u, kind)?);
+            }
+            let live = listed.as_deref().unwrap_or_default();
             let target = fields(kind, item, reserve, binding.is_none());
             let icon_hash = item
                 .icon
@@ -224,7 +305,7 @@ pub fn sync(
                 None => {
                     ensure!(
                         !s.data.pending_creates.contains_key(&label),
-                        "uncertain create for {label}; discover and adopt the ID, or confirm absence with clear-create"
+                        "uncertain create for {label}; run rivet recover to inspect the checkpoint before retrying"
                     );
                     if let Some(found) = live.iter().find(|row| row["name"] == item.name) {
                         println!("adopt {label}: existing ID {}", found[kind.id_field()]);
@@ -234,10 +315,6 @@ pub fn sync(
                             bail!("review with discover, then adopt {label}")
                         }
                     }
-                    ensure!(
-                        !item.retired,
-                        "adopt existing product before retiring {label}"
-                    );
                     let mut form = multipart(&target);
                     let mut cost = 0;
                     if kind.badge() {
@@ -256,7 +333,7 @@ pub fn sync(
                         if !plan {
                             ensure!(budget >= cost, "badge exceeds the remaining --badge-budget");
                             budget -= cost;
-                            let universe = c.get(&format!("/cloud/v2/universes/{u}"))?;
+                            let universe = c.universe(&u)?;
                             let mut badge_fields = target.clone();
                             let active = badge_fields.remove("enabled").unwrap();
                             badge_fields.insert("isActive".into(), active);
@@ -303,13 +380,24 @@ pub fn sync(
                         name.clone(),
                         Binding {
                             id: remote.clone(),
+                            icon_asset_id: kind.icon_id(&row),
                             icon_hash,
                         },
                     );
                     s.data.pending_creates.remove(&label);
                     s.data.needs_codegen = true;
                     s.save()?;
-                    new_ids = true;
+                    if item.icon.is_some() && kind.icon_id(&row).is_none() {
+                        let asset = kind.confirmed_icon(c, &u, &remote, &row)?;
+                        s.data
+                            .bindings
+                            .get_mut(key)
+                            .unwrap()
+                            .get_mut(name)
+                            .unwrap()
+                            .icon_asset_id = Some(asset);
+                        s.save()?;
+                    }
                     if !reserve {
                         crate::settings::translations(
                             p,
@@ -323,33 +411,31 @@ pub fn sync(
                     }
                 }
                 Some(b) => {
-                    if reserve {
-                        continue;
-                    }
-                    let row = live
-                        .iter()
-                        .find(|r| id(&r[kind.id_field()]).ok().as_ref() == Some(&b.id))
-                        .with_context(|| {
-                            format!("bound {label} ({}) is missing from Roblox", b.id)
-                        })?;
-                    let mut changes = Fields::new();
-                    for (k, v) in target {
-                        let prev = if k == "price" {
-                            &row["priceInformation"]["defaultPriceInRobux"]
-                        } else {
-                            &row[&k]
-                        };
-                        if prev != &v {
-                            println!("update {label}.{k}: {prev} -> {v}");
-                            changes.insert(k, v);
-                        }
-                    }
-                    let icon_changed = item.icon.is_some() && icon_hash != b.icon_hash;
+                    let badge;
+                    let row = if kind.badge() {
+                        badge = badge_by_id(c, &u, &b.id)
+                            .with_context(|| format!("checking bound {label} ({})", b.id))?;
+                        &badge
+                    } else {
+                        live.iter()
+                            .find(|r| id(&r[kind.id_field()]).ok().as_ref() == Some(&b.id))
+                            .with_context(|| {
+                                format!("bound {label} ({}) is missing from Roblox", b.id)
+                            })?
+                    };
+                    let resource = format!("{}/{}", kind.key(), b.id);
+                    let mut observed = row.clone();
+                    observed["price"] = row["priceInformation"]["defaultPriceInRobux"].clone();
+                    let changes = s.field_changes(&resource, &label, &target, &observed);
+                    let icon_changed = item.icon.is_some()
+                        && (icon_hash != b.icon_hash
+                            || b.icon_asset_id.is_none()
+                            || kind.icon_id(row) != b.icon_asset_id);
                     if icon_changed {
                         println!("update {label}.icon");
                     }
                     if !plan && (!changes.is_empty() || icon_changed) {
-                        if kind.badge() {
+                        let response = if kind.badge() {
                             if !changes.is_empty() {
                                 c.json(
                                     Method::PATCH,
@@ -369,7 +455,9 @@ pub fn sync(
                                             image_part(&p.path(item.icon.as_ref().unwrap()))?,
                                         ),
                                     ),
-                                )?;
+                                )?
+                            } else {
+                                Value::Null
                             }
                         } else {
                             let mut form = multipart(&changes);
@@ -382,18 +470,19 @@ pub fn sync(
                             c.send(
                                 c.request(Method::PATCH, &format!("{}/{}", kind.base(&u), b.id))
                                     .multipart(form),
-                            )?;
-                        }
+                            )?
+                        };
                         if icon_changed {
-                            s.data
-                                .bindings
-                                .get_mut(key)
-                                .unwrap()
-                                .get_mut(name)
-                                .unwrap()
-                                .icon_hash = icon_hash;
+                            let asset = kind.confirmed_icon(c, &u, &b.id, &response)?;
+                            let binding =
+                                s.data.bindings.get_mut(key).unwrap().get_mut(name).unwrap();
+                            binding.icon_hash = icon_hash;
+                            binding.icon_asset_id = Some(asset);
                             s.save()?;
                         }
+                    }
+                    if !plan {
+                        s.record_fields(resource, target)?;
                     }
                     crate::settings::translations(
                         p,
@@ -408,5 +497,36 @@ pub fn sync(
             }
         }
     }
-    Ok(new_ids)
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_icon_ids_use_each_resources_remote_field() {
+        let row = json!({"iconImageAssetId":31, "iconAssetId":"32", "iconImageId":33});
+        assert_eq!(Kind::Product.icon_id(&row).as_deref(), Some("31"));
+        assert_eq!(Kind::Pass.icon_id(&row).as_deref(), Some("32"));
+        assert_eq!(Kind::Badge.icon_id(&row).as_deref(), Some("33"));
+    }
+
+    #[test]
+    fn price_controls_sale_for_new_and_bound_shop_items() {
+        for kind in [Kind::Pass, Kind::Product] {
+            for creating in [true, false] {
+                let mut item = Catalog::default();
+                let off_sale = fields(kind, &item, false, creating);
+                assert_eq!(off_sale["isForSale"], false);
+                assert!(!off_sale.contains_key("price"));
+
+                item.price = Some(25);
+                let on_sale = fields(kind, &item, false, creating);
+                assert_eq!(on_sale["isForSale"], true);
+                assert_eq!(on_sale["price"], 25);
+                assert_eq!(fields(kind, &item, true, creating)["isForSale"], false);
+            }
+        }
+    }
 }

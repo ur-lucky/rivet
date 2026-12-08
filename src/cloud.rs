@@ -12,6 +12,7 @@ pub struct Cloud {
     client: Client,
     base: String,
     key: String,
+    read_key: Option<String>,
     test_base: bool,
 }
 #[derive(Debug)]
@@ -40,8 +41,19 @@ pub fn rejected(error: &anyhow::Error) -> bool {
         )
     })
 }
+pub fn valid_operation(path: &str) -> bool {
+    path.strip_prefix("operations/")
+        .is_some_and(crate::config::safe_key)
+}
+
+fn api_key(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .filter(|key| !key.trim().is_empty())
+}
+
 impl Cloud {
-    pub fn new(env: &str) -> Result<Self> {
+    pub fn new() -> Result<Self> {
         let base = std::env::var("RIVET_TEST_API_URL")
             .unwrap_or_else(|_| "https://apis.roblox.com".into());
         let test_base = base != "https://apis.roblox.com";
@@ -58,13 +70,15 @@ impl Cloud {
         let key = if test_base {
             "rivet-local-fixture".into()
         } else {
-            std::env::var(format!(
-                "RIVET_API_KEY_{}",
-                env.to_uppercase().replace('-', "_")
-            ))
-            .or_else(|_| std::env::var("ROBLOX_API_KEY"))
-            .context("set the environment-specific RIVET_API_KEY_<ENV> or ROBLOX_API_KEY")?
+            api_key("RIVET_API_KEY").context("set RIVET_API_KEY to a Roblox Open Cloud key")?
         };
+        let read_key = api_key("RIVET_READ_API_KEY").map(|value| {
+            if test_base {
+                "rivet-local-read-fixture".into()
+            } else {
+                value
+            }
+        });
         Ok(Self {
             client: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -72,6 +86,7 @@ impl Cloud {
                 .build()?,
             base,
             key,
+            read_key,
             test_base,
         })
     }
@@ -107,6 +122,79 @@ impl Cloud {
     pub fn query(&self, path: &str, params: &[(&str, &str)]) -> Result<Value> {
         Self::decode(self.read(self.request(Method::GET, path).query(params))?)
     }
+    fn read_universe_resource(&self, path: &str, params: &[(&str, &str)]) -> Result<Value> {
+        let key = self.read_key.as_ref().unwrap_or(&self.key);
+        let request = self
+            .client
+            .get(format!("{}{path}", self.base))
+            .header("x-api-key", key);
+        Self::decode(self.read(request.query(params))?)
+    }
+    pub fn universe(&self, universe: &str) -> Result<Value> {
+        self.read_universe_resource(&format!("/cloud/v2/universes/{universe}"), &[])
+    }
+    pub fn place(&self, universe: &str, place: &str) -> Result<Value> {
+        self.read_universe_resource(
+            &format!("/cloud/v2/universes/{universe}/places/{place}"),
+            &[],
+        )
+    }
+    pub fn place_history(&self, place: &str, params: &[(&str, &str)]) -> Result<Value> {
+        self.read_universe_resource(
+            &format!("/place-version-history-api/v1/{place}/history"),
+            params,
+        )
+    }
+    pub fn place_bytes(&self, place: &str, version: &str) -> Result<Vec<u8>> {
+        let path = format!("/asset-delivery-api/v1/assetId/{place}/version/{version}");
+        let mut res = self.read(self.request(Method::GET, &path))?;
+        for _ in 0..5 {
+            let location = if res.status().is_redirection() {
+                res.headers()
+                    .get(reqwest::header::LOCATION)
+                    .context("asset redirect has no location")?
+                    .to_str()?
+                    .to_owned()
+            } else if !res.status().is_success() {
+                return Err(anyhow::anyhow!(
+                    "asset download for place {place} version {version}: HTTP {}",
+                    res.status()
+                ));
+            } else if res
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|t| t.to_str().ok())
+                .is_some_and(|t| t.contains("json"))
+            {
+                let body: Value = res.json()?;
+                body["location"]
+                    .as_str()
+                    .context("missing asset download location")?
+                    .to_owned()
+            } else {
+                return Ok(res.bytes()?.to_vec());
+            };
+            let url = reqwest::Url::parse(&location)?;
+            let allowed = if self.test_base {
+                url.origin() == reqwest::Url::parse(&self.base)?.origin()
+            } else {
+                url.scheme() == "https"
+                    && url
+                        .host_str()
+                        .is_some_and(|h| h.ends_with(".rbxcdn.com") || h.ends_with(".roblox.com"))
+            };
+            ensure!(
+                allowed && url.username().is_empty() && url.password().is_none(),
+                "unexpected asset download location"
+            );
+            // CDN requests must never carry the Open Cloud key.
+            res = self.read(self.client.get(url)).map_err(|_| {
+                anyhow::anyhow!("CDN download failed for place {place} version {version}")
+            })?;
+        }
+        bail!("too many asset download redirects")
+    }
+
     pub fn public(&self, domain: &str, path: &str) -> Result<Value> {
         let url = if self.test_base {
             format!("{}/public/{domain}{path}", self.base)
@@ -149,7 +237,7 @@ impl Cloud {
         Ok(())
     }
     pub fn verify(&self, u: &str, p: &str) -> Result<()> {
-        let live = self.get(&format!("/cloud/v2/universes/{u}/places/{p}"))?;
+        let live = self.place(u, p)?;
         ensure!(
             live["path"].as_str() == Some(format!("universes/{u}/places/{p}").as_str()),
             "place {p} did not verify against universe {u}"
@@ -165,14 +253,7 @@ impl Cloud {
         Ok(())
     }
     pub fn operation(&self, path: &str) -> Result<Value> {
-        ensure!(
-            path.strip_prefix("operations/")
-                .is_some_and(|id| !id.is_empty()
-                    && id
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))),
-            "unexpected operation path {path}"
-        );
+        ensure!(valid_operation(path), "unexpected operation path {path}");
         self.get(&format!("/assets/v1/{path}"))
     }
     pub fn asset_form(request: &Value) -> Result<Form> {

@@ -1,0 +1,6 @@
+# Included alongside coins100. Resource keys must be unique across included files.
+products:
+  coins500:
+    name: 500 Coins
+    description: Add 500 coins to your wallet.
+    price: 100
