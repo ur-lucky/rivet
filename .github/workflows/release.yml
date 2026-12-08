@@ -32,6 +32,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Validate editor schemas and examples
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install 'jsonschema>=4,<5' 'PyYAML>=6,<7'
+          python tests/editor_schema.py
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
@@ -70,5 +75,6 @@ jobs:
         run: |
           python -c 'import os, tomllib; assert "v" + tomllib.load(open("Cargo.toml", "rb"))["package"]["version"] == os.environ["TAG"]'
           cd dist
-          sha256sum *.zip > SHA256SUMS
-          gh release create "$TAG" --verify-tag --title "Rivet $TAG" --generate-notes *.zip SHA256SUMS
+          cp "../schemas/$TAG/rivet.schema.json" "../schemas/$TAG/config.luau" .
+          sha256sum *.zip rivet.schema.json config.luau > SHA256SUMS
+          gh release create "$TAG" --verify-tag --title "Rivet $TAG" --generate-notes *.zip rivet.schema.json config.luau SHA256SUMS
