@@ -1,0 +1,70 @@
+name: Deploy to Roblox
+run-name: Deploy ${{ inputs.environment }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment name from your Rivet config
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rivet-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: paradoxum-games/setup-rokit@v3
+
+      - name: Reserve IDs and generate the deployment module
+        uses: ur-lucky/rivet/actions/provision@actions-v0.1.0
+        with:
+          environment: ${{ inputs.environment }}
+          version: ${{ github.sha }}
+        env:
+          RIVET_API_KEY: ${{ secrets.RIVET_API_KEY }}
+          RIVET_READ_API_KEY: ${{ secrets.RIVET_READ_API_KEY }}
+          RIVET_GIST_ID: ${{ secrets.RIVET_GIST_ID }}
+          RIVET_GIST_TOKEN: ${{ secrets.RIVET_GIST_TOKEN }}
+
+      - name: Build the place
+        run: rojo build default.project.json --output main.rbxl
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: place-build
+          path: main.rbxl
+          if-no-files-found: error
+          overwrite: true
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: paradoxum-games/setup-rokit@v3
+      - uses: actions/download-artifact@v4
+        with:
+          name: place-build
+          path: dist
+
+      - name: Deploy the built place
+        uses: ur-lucky/rivet/actions/deploy@actions-v0.1.0
+        with:
+          environment: ${{ inputs.environment }}
+          version: ${{ github.sha }}
+          place: main
+          file: dist/main.rbxl
+        env:
+          RIVET_API_KEY: ${{ secrets.RIVET_API_KEY }}
+          RIVET_READ_API_KEY: ${{ secrets.RIVET_READ_API_KEY }}
+          RIVET_GIST_ID: ${{ secrets.RIVET_GIST_ID }}
+          RIVET_GIST_TOKEN: ${{ secrets.RIVET_GIST_TOKEN }}
