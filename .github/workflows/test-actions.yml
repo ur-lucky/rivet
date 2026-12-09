@@ -11,6 +11,7 @@ on:
     paths:
       - 'actions/**'
       - 'tests/actions*'
+      - 'tests/workflow.py'
       - '.github/workflows/test-actions.yml'
   workflow_dispatch:
 
@@ -19,23 +20,31 @@ permissions:
 
 jobs:
   consumer:
+    name: CLI v0.3.0 (${{ matrix.keys }} key setup)
+    strategy:
+      matrix:
+        keys: [single, split]
     runs-on: ubuntu-22.04
+    env:
+      RIVET_API_KEY: fixture-write
+      RIVET_READ_API_KEY: ${{ matrix.keys == 'split' && 'fixture-read' || '' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - run: node --test tests/actions.test.cjs
-      - name: Install the public CLI
+      - name: Install the released CLI v0.3.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           dir="$RUNNER_TEMP/rivet-cli"
           mkdir -p "$dir"
-          gh release download v0.1.0 --repo ur-lucky/rivet --dir "$dir" \
+          gh release download v0.3.0 --repo ur-lucky/rivet --dir "$dir" \
             --pattern rivet-linux-x86_64.zip --pattern SHA256SUMS
           cd "$dir"
           sha256sum --check --ignore-missing SHA256SUMS
           unzip -q rivet-linux-x86_64.zip
           chmod +x rivet
+          test "$(./rivet --version)" = "rivet 0.3.0"
           echo "$dir" >> "$GITHUB_PATH"
       - name: Start the disposable API fixture
         run: |
@@ -47,22 +56,6 @@ jobs:
           done
           cat "$RUNNER_TEMP/fixture.log"
           exit 1
-      - name: Verify a rebuild request remains a failed action
-        id: rebuild
-        continue-on-error: true
-        uses: ./actions/deploy
-        with:
-          environment: dev
-          config: game config.json
-          working-directory: ${{ env.RIVET_TEST_PROJECT }}
-          place: lobby
-          file: place build.rbxlx
-      - name: Check the rebuild request
-        env:
-          OUTCOME: ${{ steps.rebuild.outcome }}
-          STATUS: ${{ steps.rebuild.outputs.status }}
-          CODE: ${{ steps.rebuild.outputs.exit-code }}
-        run: test "$OUTCOME" = failure && test "$STATUS" = build_required && test "$CODE" = 3
       - uses: ./actions/provision
         id: provision
         with:
@@ -78,6 +71,11 @@ jobs:
           working-directory: ${{ env.RIVET_TEST_PROJECT }}
           place: lobby
           file: place build.rbxlx
+      - name: Build a second place revision
+        working-directory: ${{ env.RIVET_TEST_PROJECT }}
+        run: |
+          cp 'place build.rbxlx' 'second build.rbxlx'
+          echo '<!-- second revision -->' >> 'second build.rbxlx'
       - uses: ./actions/publish
         id: publish
         with:
@@ -85,7 +83,7 @@ jobs:
           config: game config.json
           working-directory: ${{ env.RIVET_TEST_PROJECT }}
           place: lobby
-          file: place build.rbxlx
+          file: second build.rbxlx
       - uses: ./actions/rollback
         id: restore
         with:
@@ -101,13 +99,45 @@ jobs:
           PUBLISH_ID: ${{ steps.publish.outputs.release-id }}
           RESTORE_ID: ${{ steps.restore.outputs.release-id }}
         run: |
-          import json, os
+          import hashlib, json, os
           from pathlib import Path
           root = Path(os.environ["RIVET_TEST_PROJECT"])
           assert os.environ["PROVISION_STATUS"] == "success"
-          assert (root / "src/shared/deployment.luau").is_file()
+          module = (root / "src/shared/deployment.luau").read_text()
+          assert '["coins100"] = 8000' in module
           state = json.loads((root / ".rivet/universes/101/state.json").read_bytes())
           ids = [os.environ[k] for k in ("DEPLOY_ID", "PUBLISH_ID", "RESTORE_ID")]
           assert len(set(ids)) == 3 and all(ids)
           assert [r["id"] for r in state["releases"]] == ids
           assert state["releases"][-1]["rollback_of"] == ids[0]
+          releases = state["releases"]
+          assert [release["versions"]["lobby"] for release in releases] == ["1", "2", "3"]
+          first = hashlib.sha256((root / "place build.rbxlx").read_bytes()).hexdigest()
+          second = hashlib.sha256((root / "second build.rbxlx").read_bytes()).hexdigest()
+          assert first != second
+          assert [r["artifacts"]["lobby"]["sha256"] for r in releases] == [first, second, first]
+      - name: Declare another product after the build
+        working-directory: ${{ env.RIVET_TEST_PROJECT }}
+        shell: python
+        run: |
+          import json
+          from pathlib import Path
+          config = json.loads(Path("game config.json").read_bytes())
+          config["products"]["coins200"] = {"name": "200 Coins", "price": 50}
+          Path("new product.json").write_text(json.dumps(config))
+      - name: Verify a rebuild request remains a failed action
+        id: rebuild
+        continue-on-error: true
+        uses: ./actions/deploy
+        with:
+          environment: dev
+          config: new product.json
+          working-directory: ${{ env.RIVET_TEST_PROJECT }}
+          place: lobby
+          file: place build.rbxlx
+      - name: Check the rebuild request
+        env:
+          OUTCOME: ${{ steps.rebuild.outcome }}
+          STATUS: ${{ steps.rebuild.outputs.status }}
+          CODE: ${{ steps.rebuild.outputs.exit-code }}
+        run: test "$OUTCOME" = failure && test "$STATUS" = build_required && test "$CODE" = 3
