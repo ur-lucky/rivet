@@ -1,0 +1,27 @@
+name: Rivet provision
+description: Reserve Roblox resource IDs and generate the configured deployment module.
+inputs:
+  environment:
+    description: Rivet environment declared by the project configuration.
+    required: true
+  config:
+    description: Path to the project configuration, relative to working-directory.
+    required: false
+  working-directory:
+    description: Directory from which to run Rivet.
+    required: false
+    default: '.'
+  version:
+    description: Game version passed to code generation.
+    required: false
+  badge-budget:
+    description: Maximum Robux available for badge creation.
+    required: false
+outputs:
+  status:
+    description: Result of the Rivet step (success, build_required, recovery_required, or failed).
+  exit-code:
+    description: Numeric exit code of this step.
+runs:
+  using: node24
+  main: index.cjs

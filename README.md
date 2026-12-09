@@ -50,6 +50,8 @@ products:
 
 Commit the config and the matching `rivet-editor/` files. Rivet generates `src/shared/deployment.luau` during provisioning and adds the module path to `.gitignore`. Once you have multiple environments, you can move shared place fields such as `places.main.file` to the top level and keep each destination ID under its environment.
 
+Use the [reusable GitHub Actions](actions/README.md) to provision, deploy, publish, or roll back from your own workflows.
+
 ## Release a game
 
 1. Run `rivet plan --env production` to see live catalog, listing, and place differences.

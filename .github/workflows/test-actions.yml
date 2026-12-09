@@ -1,0 +1,113 @@
+name: Test reusable actions
+on:
+  pull_request:
+    paths:
+      - 'actions/**'
+      - 'tests/actions*'
+      - 'tests/workflow.py'
+      - '.github/workflows/test-actions.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'actions/**'
+      - 'tests/actions*'
+      - '.github/workflows/test-actions.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  consumer:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: node --test tests/actions.test.cjs
+      - name: Install the public CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir="$RUNNER_TEMP/rivet-cli"
+          mkdir -p "$dir"
+          gh release download v0.1.0 --repo ur-lucky/rivet --dir "$dir" \
+            --pattern rivet-linux-x86_64.zip --pattern SHA256SUMS
+          cd "$dir"
+          sha256sum --check --ignore-missing SHA256SUMS
+          unzip -q rivet-linux-x86_64.zip
+          chmod +x rivet
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: Start the disposable API fixture
+        run: |
+          export RIVET_FIXTURE_ENV="$RUNNER_TEMP/rivet-fixture.env"
+          python -B tests/actions_fixture.py --binary "$(command -v rivet)" > "$RUNNER_TEMP/fixture.log" 2>&1 &
+          for i in {1..50}; do
+            if test -f "$RIVET_FIXTURE_ENV"; then cat "$RIVET_FIXTURE_ENV" >> "$GITHUB_ENV"; exit 0; fi
+            sleep .2
+          done
+          cat "$RUNNER_TEMP/fixture.log"
+          exit 1
+      - name: Verify a rebuild request remains a failed action
+        id: rebuild
+        continue-on-error: true
+        uses: ./actions/deploy
+        with:
+          environment: dev
+          config: game config.json
+          working-directory: ${{ env.RIVET_TEST_PROJECT }}
+          place: lobby
+          file: place build.rbxlx
+      - name: Check the rebuild request
+        env:
+          OUTCOME: ${{ steps.rebuild.outcome }}
+          STATUS: ${{ steps.rebuild.outputs.status }}
+          CODE: ${{ steps.rebuild.outputs.exit-code }}
+        run: test "$OUTCOME" = failure && test "$STATUS" = build_required && test "$CODE" = 3
+      - uses: ./actions/provision
+        id: provision
+        with:
+          environment: dev
+          config: game config.json
+          working-directory: ${{ env.RIVET_TEST_PROJECT }}
+          version: 1.2.3
+      - uses: ./actions/deploy
+        id: deploy
+        with:
+          environment: dev
+          config: game config.json
+          working-directory: ${{ env.RIVET_TEST_PROJECT }}
+          place: lobby
+          file: place build.rbxlx
+      - uses: ./actions/publish
+        id: publish
+        with:
+          environment: dev
+          config: game config.json
+          working-directory: ${{ env.RIVET_TEST_PROJECT }}
+          place: lobby
+          file: place build.rbxlx
+      - uses: ./actions/rollback
+        id: restore
+        with:
+          environment: dev
+          config: game config.json
+          working-directory: ${{ env.RIVET_TEST_PROJECT }}
+          release: ${{ steps.deploy.outputs.release-id }}
+      - name: Verify codegen and all release outputs against saved state
+        shell: python
+        env:
+          PROVISION_STATUS: ${{ steps.provision.outputs.status }}
+          DEPLOY_ID: ${{ steps.deploy.outputs.release-id }}
+          PUBLISH_ID: ${{ steps.publish.outputs.release-id }}
+          RESTORE_ID: ${{ steps.restore.outputs.release-id }}
+        run: |
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ["RIVET_TEST_PROJECT"])
+          assert os.environ["PROVISION_STATUS"] == "success"
+          assert (root / "src/shared/deployment.luau").is_file()
+          state = json.loads((root / ".rivet/universes/101/state.json").read_bytes())
+          ids = [os.environ[k] for k in ("DEPLOY_ID", "PUBLISH_ID", "RESTORE_ID")]
+          assert len(set(ids)) == 3 and all(ids)
+          assert [r["id"] for r in state["releases"]] == ids
+          assert state["releases"][-1]["rollback_of"] == ids[0]
