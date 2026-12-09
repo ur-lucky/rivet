@@ -11,7 +11,7 @@ Use these steps from your own GitHub Actions workflows. Install the Rivet CLI on
 
 ### A deploy step
 
-In a job that checks out your project, installs its toolchain and produces or downloads its place build, add this step. Replace the environment, target and artifact path with your project's values.
+In a job that checks out your project, installs its toolchain and produces or downloads its place build, add this step with your environment, place key, and artifact path. Create the Roblox credentials before running it. [API key setup and required permissions](../docs/api-keys.md)
 
 ```yaml
 - name: Deploy place
@@ -38,34 +38,7 @@ If your project uses Rokit, run `rokit add ur-lucky/rivet@0.3.0` and commit the 
 
 ### Roblox API systems and operations
 
-Create a user-owned Open Cloud key in **Creator Dashboard → Credentials**. Under **Access Permissions**, choose **Select API System**, select the experience or creator where offered, and use **Select Operations** to grant the scopes below. A user-owned publishing key can target a group-owned experience when its owner has the required group permissions. [Create an API key](https://create.roblox.com/docs/cloud/auth/api-keys) · [Roblox scope reference](https://create.roblox.com/docs/cloud/reference/scopes.md)
-
-- **One key.** Store it in the GitHub Actions secret `RIVET_API_KEY`. Give it the read operations and the operations your workflow uses. Leave `RIVET_READ_API_KEY` unset. For place history, Rivet’s live test required **Restrict by Experience** to be off on the **universe** system. This also broadens any publish grant on that system.
-- **Two keys.** Put `universe:read` and `universe.place:read` on a user-owned `RIVET_READ_API_KEY`, with **Restrict by Experience** off. Rivet uses it for universe details, place details, and published place history. Put the other operations on `RIVET_API_KEY` and select only the target experiences wherever Roblox supports that restriction. The primary key also handles catalog reads, operation polling, and numbered place downloads. Both secret names apply across environments. [Rivet key setup](../docs/state-setup.md#roblox-api-keys)
-
-| What the action does | API system | Operations to select |
-| --- | --- | --- |
-| Verify the configured universe and place, and read published version history | `universe` | `universe:read`, `universe.place:read` |
-| Upload a place and poll until Roblox confirms publication | `universe` | `universe:publish` |
-| Download a numbered place version for rollback, a pre-publish file backup, or hash-based recovery after an uncertain upload | `legacy-assets` | `legacy-asset:manage` |
-
-For a place-only release, `publish` uses the reads and publish operation. A version-based `rollback` also downloads the selected version and republishes it. `provision` verifies the destination and needs the catalog permissions for the items it reserves. `deploy` also reconciles the resources declared in the selected environment. [Place publishing](https://create.roblox.com/docs/cloud/guides/usage-place-publishing) · [Place history](https://create.roblox.com/docs/cloud/reference/features/places.md) · [Versioned downloads](https://create.roblox.com/docs/cloud/reference/features/assets.md)
-
-Grant the following on the primary key according to your config.
-
-| Config or feature | API system or scope family | Operations to select |
-| --- | --- | --- |
-| Developer products, including price and icon | `developer-products` | `developer-product:read`, `developer-product:write` |
-| Game passes, including price and icon | `game-passes` | `game-pass:read`, `game-pass:write` |
-| Badge creation or updates | Legacy universe badges (`legacy-universe.badge`) | Creating a badge requires `legacy-universe.badge:manage-and-spend-robux`, even within the free quota. For updating an existing badge’s details, `legacy-universe.badge:write` suffices. Rivet also requires a sufficient `badge-budget` for a paid creation. |
-| Updating an existing badge icon | Legacy badges (`legacy-badge`) | `legacy-badge:manage` |
-| Devices, voice chat, private-server price, social links, or server restarts after publication | `universe` | `universe:write` |
-| Place name, description or server capacity, including the start place’s listing copy | `universe` | `universe.place:write` |
-| Place icon or detail-page image gallery | `assets` | `asset:read`, `asset:write` |
-| Home thumbnails and their active selection | Universe thumbnails (`universe.thumbnail`) | `universe.thumbnail:read`, `universe.thumbnail:write` |
-| Translations of names, descriptions or icons | Legacy universes, developer products, game passes or badges | Grant the matching scope for each translated resource: `legacy-universe:manage`, `legacy-developer-product:manage`, `legacy-game-pass:manage`, or `legacy-badge:manage`. |
-
-[Developer products](https://create.roblox.com/docs/cloud/reference/features/developer-products.md) · [Game passes](https://create.roblox.com/docs/cloud/reference/features/game-passes.md) · [Badges](https://create.roblox.com/docs/cloud/reference/features/badges.md) · [Universe settings](https://create.roblox.com/docs/cloud/reference/features/universes.md) · [Experience images](https://create.roblox.com/docs/cloud/guides/experience-icons-and-thumbnails) · [Localization](https://create.roblox.com/docs/cloud/reference/features/localization.md)
+Use `RIVET_API_KEY` for all four actions. Add `RIVET_READ_API_KEY` to separate universe, place, and history reads from the publishing key. The setup guide lists the Creator Dashboard systems and operations for each feature. [Roblox API key setup](../docs/api-keys.md) · [GitHub Actions secrets](../docs/api-keys.md#set-the-keys-in-github-actions)
 
 ### Outputs and retries
 

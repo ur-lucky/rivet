@@ -1,3 +1,4 @@
+# Roblox API key and repository secret setup: https://github.com/ur-lucky/rivet/blob/main/docs/api-keys.md
 name: Deploy to Roblox
 run-name: Deploy ${{ inputs.environment }}
 

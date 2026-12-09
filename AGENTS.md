@@ -38,7 +38,7 @@ A configured build path resolves from the main config directory. An explicit `--
 - **Exit 3, `build_required`.** Deploy saved a new binding and regenerated the module before uploading. Rebuild for that environment, then repeat the deploy with the rebuilt artifact.
 - **Interrupted deploy or publish.** Rerun the original command with the same state, environment, target selection and build bytes. Rivet can verify an uncertain upload against the live build hash and continue with the remaining places.
 - **Exit 4, `recovery_required`.** Run `rivet recover --env dev` to inspect the checkpoint and Roblox history. A recovery action previews its effects. Add `--apply` only to carry out the selected action. A missing operation ID alone does not establish that an upload failed.
-- **Credentials and storage.** Supply `RIVET_API_KEY` through the shell or CI secrets. The optional `RIVET_READ_API_KEY` handles universe details, place details and version history. Local state is the default. Gist or S3 can share checkpoints across runners. File backups are opt-in through `backup.beforePublish`. [State, credentials and migration](docs/state-setup.md)
+- **Credentials and storage.** Supply `RIVET_API_KEY` through the shell or CI secrets. The optional `RIVET_READ_API_KEY` handles universe details, place details and version history. Local state is the default. Gist or S3 can share checkpoints across runners. File backups are opt-in through `backup.beforePublish`. [Roblox API keys and permissions](docs/api-keys.md) · [State setup and migration](docs/state-setup.md)
 
 ## Configuration details that affect live resources
 

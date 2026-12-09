@@ -1,6 +1,6 @@
 # Set up Rivet state
 
-Choose one backend per Roblox universe. State contains catalog ID bindings, unfinished operations and release history. Point every writer for the same universe at the same store, including laptops and CI runners. The universe and place IDs always come from the game config.
+Choose one backend per Roblox universe. State contains catalog ID bindings, unfinished operations and release history. Point every writer for the same universe at the same store, including laptops and CI runners. The universe and place IDs always come from the game config. Deploying to Roblox also requires a key for the operations your game uses. [Roblox API key setup and required permissions](api-keys.md)
 
 | Backend | Use it when | What a fresh runner needs |
 | --- | --- | --- |
@@ -34,30 +34,11 @@ All three setups use the same connection check:
 rivet releases --env production
 ```
 
-On a new store the response has `"releases": []` and `"active": null`. For an existing deployment, look for a known release ID. This command reads a state snapshot and can run while a writer holds the lock. For provisioning or publishing, set `RIVET_API_KEY` to a Roblox Open Cloud key with access to the experiences you deploy and the operations you use. For example, in PowerShell:
-
-```powershell
-$env:RIVET_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'Roblox Open Cloud key' -AsSecureString)).Password
-```
+On a new store the response has `"releases": []` and `"active": null`. For an existing deployment, look for a known release ID. This command reads a state snapshot and can run while a writer holds the lock.
 
 ## Roblox API keys
 
-Set `RIVET_API_KEY` once for all environments and state backends. The `--env` option selects the configured universe and places. Roblox operations require a nonblank `RIVET_API_KEY` even when a separate read key is configured.
-
-**Two keys.** Restrict the primary key to the experiences you deploy wherever Roblox supports targeting. Give it the publish, catalog, and other permissions your configuration uses, including `legacy-asset:manage` if Rivet downloads numbered place files. Create a separate user-owned key with only `universe:read` and `universe.place:read`. In its **universe** section, leave **Restrict by Experience** off and supply it as `RIVET_READ_API_KEY`. Rivet sends this key only for universe details, place details, and published version history. The primary key handles the upload, operation polling, numbered file downloads, and experience changes.
-
-**One key.** Omit `RIVET_READ_API_KEY`. Give the primary key the read and deployment permissions needed for your commands. Roblox required all-resource access for `universe.place:read` on the disposable place's history endpoint. The Dashboard applies **Restrict by Experience** to the whole **universe** section, so turning it off can also broaden a publish grant on that key. The two-key setup lets you restrict publication to your selected experiences. [Roblox scope reference](https://create.roblox.com/docs/cloud/reference/scopes) | [Place history](https://create.roblox.com/docs/cloud/reference/features/places.md)
-
-In GitHub Actions, create `RIVET_API_KEY` as a repository secret so every deployment job can use it. For split-key mode, also create `RIVET_READ_API_KEY`. Install the project’s pinned CLI and pass the secrets to the Rivet step. For a single-key deployment, omit the second line under `env`. For local use, set the same environment variables in your shell.
-
-```yaml
-- uses: ur-lucky/rivet/actions/deploy@actions-v0.1.0
-  with:
-    environment: production
-  env:
-    RIVET_API_KEY: ${{ secrets.RIVET_API_KEY }}
-    RIVET_READ_API_KEY: ${{ secrets.RIVET_READ_API_KEY }}
-```
+Set `RIVET_API_KEY` before provisioning or publishing. Use the same setup with any backend. An optional `RIVET_READ_API_KEY` handles universe, place, and version-history reads. [Create the keys and choose Roblox API systems and operations](api-keys.md) · [Configure GitHub Actions secrets](api-keys.md#set-the-keys-in-github-actions)
 
 ## Local disk
 
@@ -163,7 +144,7 @@ A clone sees the last committed snapshot once you push it. The lock lives on the
 
 4. Run `rivet releases --env production`. This checks Git read access. The first writing command also checks push access when it acquires the remote lock. After the first saved checkpoint, the Gist contains `state-123.json`. Several universes may share one Gist. If a runner dies while holding the lock, verify it has stopped, then run `rivet state unlock-gist --env production --owner OWNER_UUID` using the owner reported by Rivet.
 
-**GitHub Actions.** In the game repository, use the shared `RIVET_API_KEY` repository secret. Add `RIVET_GIST_TOKEN` and `RIVET_GIST_ID` as secrets for the jobs that use that Gist. Add these fields to the job that runs Rivet. GitHub's automatic `GITHUB_TOKEN` is scoped to the workflow repository. [GitHub Actions token permissions](https://docs.github.com/en/actions/concepts/security/github_token)
+**GitHub Actions.** In the game repository, use the shared `RIVET_API_KEY` repository secret. Add `RIVET_GIST_TOKEN` and `RIVET_GIST_ID` as secrets for the jobs that use that Gist. Add these fields to the job that runs Rivet. GitHub's automatic `GITHUB_TOKEN` is scoped to the workflow repository. [Roblox key setup](api-keys.md#set-the-keys-in-github-actions) · [GitHub Actions token permissions](https://docs.github.com/en/actions/concepts/security/github_token)
 
 ```yaml
 environment: production
@@ -179,7 +160,7 @@ For a complete build and deploy on separate GitHub-hosted runners, follow the [f
 
 For a configuration change, preview it with `rivet plan --env production --settings-only` and run `rivet apply --env production`. Planning reads a snapshot on every backend, including while another runner holds the lock. It applies listing, media and game settings on any backend without a place build, publication, backup or restart. A normal deploy also skips selected place builds already recorded at their current live versions.
 
-The commands are the same on every backend. From the game project, run `rivet provision --env production --version 1.4.0`, then run your external build to produce `dist/main.rbxl`. In Actions, give Rivet jobs the shared `RIVET_API_KEY` secret and the credentials for the selected backend. Retain the finished place as a build artifact so an approved job or a retry can use the same bytes.
+The commands are the same on every backend. From the game project, run `rivet provision --env production --version 1.4.0`, then run your external build to produce `dist/main.rbxl`. In Actions, give Rivet jobs the shared `RIVET_API_KEY` secret and the credentials for the selected backend. Retain the finished place as a build artifact so an approved job or a retry can use the same bytes. [Roblox key setup](api-keys.md)
 
 ```sh
 rivet deploy --env production --place main --file dist/main.rbxl
@@ -196,7 +177,7 @@ backup:
   directory: dist/rivet-backups
 ```
 
-The backup directory lives on the machine running Rivet, including when state uses S3 or Gist. On a hosted runner, add a step after deployment to retain the files. This step can also run after a failed deployment. A runner lost before artifact upload can leave only the version references in shared state. The Roblox key needs `universe.place:read` for history and `legacy-asset:manage` for versioned downloads, in addition to its publishing access. [GitHub artifact retention](https://docs.github.com/en/actions/tutorials/store-and-share-data#configuring-a-custom-artifact-retention-period) · [Roblox place history](https://create.roblox.com/docs/cloud/reference/features/places.md) · [Roblox asset downloads](https://create.roblox.com/docs/cloud/reference/features/assets.md)
+The backup directory lives on the machine running Rivet, including when state uses S3 or Gist. On a hosted runner, add a step after deployment to retain the files. This step can also run after a failed deployment. A runner lost before artifact upload can leave only the version references in shared state. The Roblox key needs `universe.place:read` for history and `legacy-asset:manage` for versioned downloads, in addition to its publishing access. [Key setup for backups and rollback](api-keys.md#permissions-for-publishing-and-rollback) · [GitHub artifact retention](https://docs.github.com/en/actions/tutorials/store-and-share-data#configuring-a-custom-artifact-retention-period) · [Roblox place history](https://create.roblox.com/docs/cloud/reference/features/places.md) · [Roblox asset downloads](https://create.roblox.com/docs/cloud/reference/features/assets.md)
 
 ```yaml
 - name: Retain pre-publish place backups

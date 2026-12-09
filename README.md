@@ -2,7 +2,7 @@
 
 Rivet manages Roblox experience infrastructure, generates a typed Luau module with real resource IDs, and publishes the exact place files supplied by your build. It runs as a standalone binary on Windows, Linux, and macOS.
 
-Start with the [installation and state setup guide](docs/state-setup.md) for local disk, an S3-compatible bucket, or a GitHub Gist.
+To deploy a game, create a Roblox API key and choose where Rivet stores its state. [Roblox API key setup and required permissions](docs/api-keys.md) · [State backend setup](docs/state-setup.md)
 
 ## Install and authenticate
 
@@ -13,16 +13,14 @@ rokit add ur-lucky/rivet@0.3.0
 rivet --version
 ```
 
-In PowerShell, enter your deployment key and initialize a config with your existing universe and place IDs.
+Create a user-owned Roblox Open Cloud key with the operations your game needs. The guide walks through Creator Dashboard and the optional separate read key. [Set up your Roblox API key](docs/api-keys.md)
+
+In PowerShell, enter the deployment key and initialize a config with your existing universe and place IDs.
 
 ```powershell
 $env:RIVET_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'Deployment key' -AsSecureString)).Password
 rivet init --format yaml --env production --universe-id 123 --place-id 456
 ```
-
-Supply your existing Roblox IDs. Set `RIVET_API_KEY` once in your shell or CI secrets. Every Rivet environment uses that key. Grant it access to the experiences you deploy and the operations each needs. For place publication, Roblox documents a user-owned key with `universe:publish`, including for group-owned games. [Publishing guide](https://create.roblox.com/docs/cloud/guides/usage-place-publishing)
-
-To use separate credentials, scope the primary key to the experiences you deploy and set `RIVET_READ_API_KEY` to a user-owned key with `universe:read` and `universe.place:read` across all experiences. Rivet uses it for universe details, place details, and place version history. Leave it unset to use the primary key for every authenticated Roblox request. [Single-key and split-key setup](docs/state-setup.md#roblox-api-keys)
 
 ## Your first project
 
@@ -71,7 +69,7 @@ Use the same target and file flags for a deployment preview, for example `rivet 
 Copy [deploy.yml](examples/github-actions/deploy.yml) into your game’s `.github/workflows/` directory on the default branch. It reserves IDs, builds one place with Rojo, and passes the finished file to a fresh runner for deployment.
 
 1. Pin Rivet with `rokit add ur-lucky/rivet@0.3.0` and your project’s Rojo version in `rokit.toml`. Map the generated module into `default.project.json`. If your project uses another build command, have it write `main.rbxl`. The example targets the starter place key `main`. For a different key, edit the deploy action’s `place` input.
-2. Configure shared state for the selected universe. For Gist, run `rivet state init-gist`, set `state: { backend: gist }` in your config, and add the repository secrets `RIVET_GIST_ID` and `RIVET_GIST_TOKEN`. Add the repository secret `RIVET_API_KEY` and optionally `RIVET_READ_API_KEY` for split credentials. For S3, configure the bucket and authenticate **both** jobs. [State setup](docs/state-setup.md)
+2. Configure shared state for the selected universe. For Gist, run `rivet state init-gist`, set `state: { backend: gist }` in your config, and add the repository secrets `RIVET_GIST_ID` and `RIVET_GIST_TOKEN`. Add the repository secret `RIVET_API_KEY` and optionally `RIVET_READ_API_KEY` for split credentials. For S3, configure the bucket and authenticate **both** jobs. [Roblox key and Actions secret setup](docs/api-keys.md#set-the-keys-in-github-actions) · [State setup](docs/state-setup.md)
 3. In **Actions → Deploy to Roblox → Run workflow**, enter an exact key from `environments` in your Rivet config, such as `staging` or `live`. GitHub’s manual form takes the name as text. Rivet validates it before provisioning. The same selection goes to both actions. GitHub environment approvals are optional.
 4. To retry deployment, rerun the failed deploy job. It downloads the same artifact from that workflow run. The example groups runs by environment name. If two names target the same universe, give those runs the same concurrency group.
 
@@ -103,7 +101,7 @@ environments:
 
 With file backups enabled, Rivet also downloads the numbered files and writes a manifest under `<directory>/<universe>/<release>/`. A failed required download or ambiguous history stops publication. With either setting Rivet rechecks each pending place for external publications. A separate publisher can still change a place between that check and Roblox accepting the upload.
 
-Every publish needs history access (`universe.place:read`) in addition to its publishing permissions. File backups and version-based restores also need `legacy-asset:manage` for numbered downloads. CI can retain the optional backup directory as an artifact. [Roblox place history](https://create.roblox.com/docs/cloud/reference/features/places.md) · [Versioned asset downloads](https://create.roblox.com/docs/cloud/reference/features/assets.md)
+Every publish needs history access (`universe.place:read`) in addition to its publishing permissions. File backups and version-based restores also need `legacy-asset:manage` for numbered downloads. CI can retain the optional backup directory as an artifact. [Key setup for rollback](docs/api-keys.md#permissions-for-publishing-and-rollback) · [Roblox place history](https://create.roblox.com/docs/cloud/reference/features/places.md) · [Versioned asset downloads](https://create.roblox.com/docs/cloud/reference/features/assets.md)
 
 ```sh
 rivet rollback RELEASE --env production                 # Publish the versions from RELEASE
@@ -272,7 +270,7 @@ Older checkpoints with an ambiguous original command resume through `publish`. R
 | Restart outcome unknown | Verify the restart, then use `rivet recover ack-restart RELEASE`. Resuming can then finish the release. |
 | Stop a partial release | Use `rivet recover close RELEASE`. Applying checks outstanding Roblox operations, retains confirmed versions, and closes the release once outstanding work is resolved. |
 
-When Rivet saved the operation ID, recovery reports Roblox's published revision, pending status or terminal failure. If the operation ID is missing or cannot be verified, Rivet reads published history and compares the SHA-256 of numbered downloads above the highest published revision observed just before that upload against the build digest. It checks the live revision first, followed by superseded publications, and keeps the downloaded bytes in memory. An identical digest establishes that the build was published, even if a different writer uploaded it. An empty history, a digest mismatch, or missing read access leaves the outcome uncertain. Only a confirmed terminal failure establishes that the operation failed. Inspection never resubmits a place or writes a checkpoint. The fallback requires `universe.place:read` for history and `legacy-asset:manage` for numbered downloads. [Place history](https://create.roblox.com/docs/cloud/reference/features/places.md) | [Versioned asset downloads](https://create.roblox.com/docs/cloud/reference/features/assets.md)
+When Rivet saved the operation ID, recovery reports Roblox's published revision, pending status or terminal failure. If the operation ID is missing or cannot be verified, Rivet reads published history and compares the SHA-256 of numbered downloads above the highest published revision observed just before that upload against the build digest. It checks the live revision first, followed by superseded publications, and keeps the downloaded bytes in memory. An identical digest establishes that the build was published, even if a different writer uploaded it. An empty history, a digest mismatch, or missing read access leaves the outcome uncertain. Only a confirmed terminal failure establishes that the operation failed. Inspection never resubmits a place or writes a checkpoint. The fallback requires `universe.place:read` for history and `legacy-asset:manage` for numbered downloads. [Roblox key setup](docs/api-keys.md#permissions-for-publishing-and-rollback) · [Place history](https://create.roblox.com/docs/cloud/reference/features/places.md) | [Versioned asset downloads](https://create.roblox.com/docs/cloud/reference/features/assets.md)
 
 For example, these commands inspect a production release, preview closing it, then explicitly apply that decision.
 
