@@ -26,7 +26,7 @@ In a job that checks out your project, installs its toolchain and produces or do
     RIVET_READ_API_KEY: ${{ secrets.RIVET_READ_API_KEY }} # Optional
 ```
 
-If your project uses Rokit, run `rokit add ur-lucky/rivet@0.3.0` and commit the updated `rokit.toml`. Run `actions/checkout` followed by `paradoxum-games/setup-rokit@v3` before using the Rivet steps. Other installers work if they put `rivet` on `PATH`. Pin the action reference independently from the CLI version. A full action commit SHA also works. [Complete deploy workflow](../examples/github-actions/deploy.yml) · [Rokit setup](https://github.com/paradoxum-games/setup-rokit)
+If your project uses Rokit, run `rokit add ur-lucky/rivet@0.3.1` and commit the updated `rokit.toml`. Run `actions/checkout` followed by `paradoxum-games/setup-rokit@v3` before using the Rivet steps. Other installers work if they put `rivet` on `PATH`. Pin the action reference independently from the CLI version. A full action commit SHA also works. [Complete deploy workflow](../examples/github-actions/deploy.yml) · [Rokit setup](https://github.com/paradoxum-games/setup-rokit)
 
 ### Inputs and credentials
 

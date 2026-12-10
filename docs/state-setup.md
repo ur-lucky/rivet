@@ -10,10 +10,10 @@ Choose one backend per Roblox universe. State contains catalog ID bindings, unfi
 
 ## Install Rivet and initialize the game
 
-These examples use Rivet **0.3.0**. From your game project, install the released CLI with Rokit and commit the updated `rokit.toml`.
+These examples use Rivet **0.3.1**. From your game project, install the released CLI with Rokit and commit the updated `rokit.toml`.
 
 ```sh
-rokit add ur-lucky/rivet@0.3.0
+rokit add ur-lucky/rivet@0.3.1
 rivet --version
 rivet state --help
 ```

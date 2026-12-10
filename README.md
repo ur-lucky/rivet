@@ -9,7 +9,7 @@ To deploy a game, create a Roblox API key and choose where Rivet stores its stat
 Install Rivet in your game project through Rokit. Commit the updated `rokit.toml` so local development and CI use the same prebuilt CLI.
 
 ```sh
-rokit add ur-lucky/rivet@0.3.0
+rokit add ur-lucky/rivet@0.3.1
 rivet --version
 ```
 
@@ -29,7 +29,7 @@ For local runs, you can put `RIVET_API_KEY` in a gitignored `.env` file. Rivet l
 Running `rivet init --env production --universe-id 123 --place-id 456` creates this YAML. Supply the IDs of your existing universe and start place.
 
 ```yaml
-# yaml-language-server: $schema=./rivet-editor/v0.3.0/rivet.schema.json
+# yaml-language-server: $schema=./rivet-editor/v0.3.1/rivet.schema.json
 schemaVersion: 1
 startPlace: main
 environments:
@@ -70,7 +70,7 @@ Use the same target and file flags for a deployment preview, for example `rivet 
 
 Copy [deploy.yml](examples/github-actions/deploy.yml) into your game’s `.github/workflows/` directory on the default branch. It reserves IDs, builds one place with Rojo, and passes the finished file to a fresh runner for deployment.
 
-1. Pin Rivet with `rokit add ur-lucky/rivet@0.3.0` and your project’s Rojo version in `rokit.toml`. Map the generated module into `default.project.json`. If your project uses another build command, have it write `main.rbxl`. The example targets the starter place key `main`. For a different key, edit the deploy action’s `place` input.
+1. Pin Rivet with `rokit add ur-lucky/rivet@0.3.1` and your project’s Rojo version in `rokit.toml`. Map the generated module into `default.project.json`. If your project uses another build command, have it write `main.rbxl`. The example targets the starter place key `main`. For a different key, edit the deploy action’s `place` input.
 2. Configure shared state for the selected universe. For Gist, run `rivet state init-gist`, set `state: { backend: gist }` in your config, and add the repository secrets `RIVET_GIST_ID` and `RIVET_GIST_TOKEN`. Add the repository secret `RIVET_API_KEY` and optionally `RIVET_READ_API_KEY` for split credentials. For S3, configure the bucket and authenticate **both** jobs. [Roblox key and Actions secret setup](docs/api-keys.md#set-the-keys-in-github-actions) · [State setup](docs/state-setup.md)
 3. In **Actions → Deploy to Roblox → Run workflow**, enter an exact key from `environments` in your Rivet config, such as `staging` or `live`. GitHub’s manual form takes the name as text. Rivet validates it before provisioning. The same selection goes to both actions. GitHub environment approvals are optional.
 4. To retry deployment, rerun the failed deploy job. It downloads the same artifact from that workflow run. The example groups runs by environment name. If two names target the same universe, give those runs the same concurrency group.
@@ -123,16 +123,16 @@ Use `rivet.yaml`, `rivet.toml`, `rivet.json`, or `rivet.luau`. Supply `--config 
 
 ### Editor completion
 
-`init` installs the editor file beside the config under `rivet-editor/v0.3.0/`. Relative references work in nested project directories and fresh checkouts. The CLI bundles these files, so initialization and completion work offline with the language service installed. The editor version follows the CLI release. `schemaVersion: 1` selects the config format.
+`init` installs the editor file beside the config under `rivet-editor/v0.3.1/`. Relative references work in nested project directories and fresh checkouts. The CLI bundles these files, so initialization and completion work offline with the language service installed. The editor version follows the CLI release. `schemaVersion: 1` selects the config format.
 
 | Format | Editor support | Association in the config |
 | --- | --- | --- |
-| YAML | Red Hat YAML | First line `# yaml-language-server: $schema=./rivet-editor/v0.3.0/rivet.schema.json` |
-| JSON | VS Code JSON language support | Root property `"$schema": "./rivet-editor/v0.3.0/rivet.schema.json"` |
-| TOML | Taplo / Even Better TOML | First line `#:schema ./rivet-editor/v0.3.0/rivet.schema.json` |
-| Luau | Luau Language Server with filesystem module resolution | `type Config = typeof(require("./rivet-editor/v0.3.0/config"))`, then `local config: Config = { ... }` and `return config` |
+| YAML | Red Hat YAML | First line `# yaml-language-server: $schema=./rivet-editor/v0.3.1/rivet.schema.json` |
+| JSON | VS Code JSON language support | Root property `"$schema": "./rivet-editor/v0.3.1/rivet.schema.json"` |
+| TOML | Taplo / Even Better TOML | First line `#:schema ./rivet-editor/v0.3.1/rivet.schema.json` |
+| Luau | Luau Language Server with filesystem module resolution | `type Config = typeof(require("./rivet-editor/v0.3.1/config"))`, then `local config: Config = { ... }` and `return config` |
 
-For an existing project or a config include, copy the [JSON Schema](schemas/v0.3.0/rivet.schema.json) or [Luau module](schemas/v0.3.0/config.luau) into the versioned directory, then use the association above with a path relative to that config file. The same schema handles shared definitions, include fragments and partial environment overrides. Rivet validates the merged environment when you run the CLI. The Luau reference is inside a type annotation, so evaluating the config needs no runtime module loader.
+For an existing project or a config include, copy the [JSON Schema](schemas/v0.3.1/rivet.schema.json) or [Luau module](schemas/v0.3.1/config.luau) into the versioned directory, then use the association above with a path relative to that config file. The same schema handles shared definitions, include fragments and partial environment overrides. Rivet validates the merged environment when you run the CLI. The Luau reference is inside a type annotation, so evaluating the config needs no runtime module loader.
 
 Rivet adds the exact generated module path for each environment to `.gitignore`. If an earlier version added a broad rule such as `/src/*.luau`, generate the modules for your environments and remove that rule if it was only intended for Rivet.
 
@@ -206,7 +206,7 @@ products:
 
 Rivet uses the price after merging the selected environment. An override that only changes the name inherits the shared price. To sell only in production across all config formats, declare the item without a shared price and set `price` under `environments.production.products` or `environments.production.gamePasses`. YAML and JSON also accept `price: null` to clear an inherited price.
 
-When upgrading from 0.2, remove `onSale` and `retired` from config. Keep a price for items you want on sale. Remove the effective price for paused or retired items. Review previously unflagged items as well. Deploy will put priced items on sale and take unpriced items off sale. Update your editor association to v0.3.0 and use `rivet plan` for each environment before deploying.
+When upgrading from 0.2, remove `onSale` and `retired` from config. Keep a price for items you want on sale. Remove the effective price for paused or retired items. Review previously unflagged items as well. Deploy will put priced items on sale and take unpriced items off sale. Update your editor association to v0.3.1 and use `rivet plan` for each environment before deploying.
 
 Public badge discovery can hide disabled badges. Rivet checks a known badge ID against its awarding universe, including during adoption. After an uncertain creation, check the experience in Creator Dashboard. Adopt the ID if present. If you verified its absence, run `rivet recover clear-create badge KEY --checked-dashboard --apply`. [Roblox badge privacy](https://devforum.roblox.com/t/improvements-to-badge-privacy/3098281)
 

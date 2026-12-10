@@ -1,6 +1,6 @@
-# yaml-language-server: $schema=../../schemas/v0.3.0/rivet.schema.json
-# In a game initialized with Rivet, use ./rivet-editor/v0.3.0/rivet.schema.json above.
-# Rivet v0.3.0 — Skyrail Sprint. Replace the example IDs, URLs and file paths.
+# yaml-language-server: $schema=../../schemas/v0.3.1/rivet.schema.json
+# In a game initialized with Rivet, use ./rivet-editor/v0.3.1/rivet.schema.json above.
+# Rivet v0.3.1 — Skyrail Sprint. Replace the example IDs, URLs and file paths.
 schemaVersion: 1
 startPlace: lobby
 
@@ -27,7 +27,7 @@ listing:
     discord: { title: Community, uri: "https://discord.gg/your-invite" }
     youtube: { title: Trailers, uri: "https://www.youtube.com/@YourStudio" }
     robloxGroup: { title: Studio, uri: "https://www.roblox.com/groups/12345678" }
-    # Other keys recognized by v0.3.0, shown as alternatives:
+    # Other keys recognized by v0.3.1, shown as alternatives:
     # facebook: { title: News, uri: "https://www.facebook.com/YourStudio" }
     # twitter: { title: Updates, uri: "https://twitter.com/YourStudio" }
     # twitch: { title: Streams, uri: "https://www.twitch.tv/YourStudio" }

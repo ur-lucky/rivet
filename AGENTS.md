@@ -1,6 +1,6 @@
 # Rivet usage for AI agents
 
-Rivet manages Roblox experience configuration and publishes externally built place files. This guide covers the 0.3.0 CLI in this checkout. Run `rivet --version` in the game project to check which binary its toolchain selects. Run game commands from the directory containing `rivet.yaml`, or pass the global `--config PATH` option. Set `--env` explicitly in automation. The CLI default is `dev`.
+Rivet manages Roblox experience configuration and publishes externally built place files. This guide covers the 0.3.1 CLI in this checkout. Run `rivet --version` in the game project to check which binary its toolchain selects. Run game commands from the directory containing `rivet.yaml`, or pass the global `--config PATH` option. Set `--env` explicitly in automation. The CLI default is `dev`.
 
 ## Add a product and use it in game code
 
