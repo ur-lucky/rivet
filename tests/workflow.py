@@ -352,10 +352,32 @@ class Workflow(unittest.TestCase):
                "AWS_ACCESS_KEY_ID": "fixture", "AWS_SECRET_ACCESS_KEY": "fixture",
                "AWS_REGION": "us-east-1", "AWS_EC2_METADATA_DISABLED": "true",
                "RIVET_TEST_API_URL": f"http://127.0.0.1:{self.db.server_port}", **self.tools_env}
+        env = {key: value for key, value in env.items() if value is not None}
         result = subprocess.run([str(BINARY), *args], cwd=root or self.root, env=env,
                                 capture_output=True, text=True, timeout=25)
         self.assertEqual(result.returncode, code, (args, result.stdout, result.stderr))
         return result.stdout + result.stderr
+
+    def test_dotenv_loads_nearest_file_and_preserves_shell_key(self):
+        # Adoption stops at the undeclared product before any network request.
+        self.tools_env.update(RIVET_TEST_API_URL="https://apis.roblox.com", RIVET_API_KEY=None)
+        nested = self.root / "nested"
+        nested.mkdir()
+        args = ("--config", str(self.root / "rivet.json"), "adopt", "product", "undeclared", "1")
+        (self.root / ".env").write_text('RIVET_API_KEY="fixture" # local key\n', encoding="utf-8-sig")
+        self.assertIn("declare products.undeclared", self.cli(*args, code=1, root=nested))
+
+        (nested / ".env").write_text("RIVET_API_KEY=\n", encoding="utf-8")
+        self.assertIn("set RIVET_API_KEY", self.cli(*args, code=1, root=nested))
+
+        self.tools_env["RIVET_API_KEY"] = "shell-fixture"
+        self.assertIn("declare products.undeclared", self.cli(*args, code=1, root=nested))
+
+    def test_malformed_dotenv_hides_values(self):
+        (self.root / ".env").write_text('RIVET_API_KEY="fixture-secret\n', encoding="utf-8")
+        output = self.cli("releases", code=1)
+        self.assertIn("could not parse .env", output)
+        self.assertNotIn("fixture-secret", output)
 
     def test_only_shared_deployment_key_is_accepted(self):
         self.config["environments"]["staging"] = self.config["environments"]["dev"]

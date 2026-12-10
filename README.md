@@ -22,6 +22,8 @@ $env:RIVET_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'Deploym
 rivet init --format yaml --env production --universe-id 123 --place-id 456
 ```
 
+For local runs, you can put `RIVET_API_KEY` in a gitignored `.env` file. Rivet loads the nearest `.env` in the working directory or its parents and preserves any variables already set in the shell. [Local credential setup](docs/api-keys.md#set-the-keys-locally)
+
 ## Your first project
 
 Running `rivet init --env production --universe-id 123 --place-id 456` creates this YAML. Supply the IDs of your existing universe and start place.

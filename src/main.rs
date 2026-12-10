@@ -17,7 +17,7 @@ use crate::{
     config::{Project, id},
     state::Store,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -154,6 +154,14 @@ fn provision(
 }
 
 fn run(cli: Cli) -> Result<i32> {
+    // Load environment variables before starting any clients or worker threads.
+    match dotenvy::dotenv() {
+        Ok(_) => {}
+        Err(err) if err.not_found() => {}
+        Err(dotenvy::Error::LineParse(_, _)) => bail!("could not parse .env"),
+        Err(err) => return Err(err).context("loading .env"),
+    }
+
     if let Action::Init {
         format,
         universe_id,

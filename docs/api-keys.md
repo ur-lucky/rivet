@@ -47,6 +47,14 @@ Roblox documents these operations by feature. [Developer products](https://creat
 
 ## Set the keys locally
 
+Rivet looks for `.env` in the working directory and walks up to the first parent directory that contains one. Variables already set in the shell take precedence. Keep the file gitignored.
+
+```dotenv
+RIVET_API_KEY="your deployment key"
+```
+
+For the two-key setup, add `RIVET_READ_API_KEY` to the same file.
+
 In PowerShell, prompt for the primary key in the shell where you run Rivet. For the two-key setup, run the second line as well.
 
 ```powershell
