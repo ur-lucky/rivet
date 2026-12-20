@@ -243,7 +243,7 @@ If a Gist runner dies, the next command reports the lock owner. After verifying 
 
 ### Upgrade or move state
 
-Rivet reads state schemas 1 through 6, including v0.1.0 archived place files. The next checkpoint writes schema 6. New releases record the originating command, place selection, and explicit build path so recovery can print a resume command. Upgrade every writer that shares the store, including CI, before publishing with this build.
+Rivet reads state schemas 1 through 7, including v0.1.0 archived place files. The next checkpoint writes schema 7. New releases record the originating command, place selection, build path, explicit deployment version and upload rejection status. Upgrade every writer that shares the store, including CI, before publishing with this build.
 
 ```sh
 rivet state migrate --env production --from-config old.yaml --to-config new.yaml
@@ -252,6 +252,12 @@ rivet state migrate --env production --from-config old.yaml --to-config new.yaml
 Both configs must bind the same universe. Migration locks both stores, requires saved source state with no unfinished operations, and verifies the destination. An interrupted transfer can be retried. Between local and S3 stores, historical release objects are copied by digest. A Gist accepts metadata only. If legacy releases reference archives, add `--history-only` to explicitly leave those files in their original location. Keep the old store and config to replay them. The migrated release records still contain the Roblox versions for online rollback.
 
 ### Recover an interrupted run
+
+After Roblox explicitly rejects an upload, a newer `deploy --version` can replace the failed deployment in the same universe. Both versions must use SemVer. For example, `0.0.0-dev.100+abc` supersedes `0.0.0-dev.87+def`. Changing only the metadata after `+` leaves precedence unchanged.
+
+Rivet checks the same target selection, the saved place IDs and live history. No place may have succeeded, no operation may be outstanding and no restart may have started. Rivet retains the rejected release in history with `closed_early` and uploads only the new build. An uncertain upload, partial success, or changed live place still requires recovery. The rule applies only to `deploy`.
+
+For an older single-place checkpoint without a saved version or outcome, first verify a terminal rejection in the original deploy log. For that deploy only, set `RIVET_LEGACY_REJECTED_DEPLOY` to the rejected version followed by `@` and the SHA-256 of the rejected place file. Use the digest of the file inside the artifact. This supplies the missing evidence for one exact file. All other safety checks still apply. Leave it unset if the outcome is uncertain.
 
 Run `rivet recover --env production` to inspect the latest saved checkpoints. The report lists uncertain catalog and artwork submissions, the status of each place in an unfinished release, and any outstanding server restart. Inspection reads local, S3 or Gist state without taking a writer lock. For an outstanding upload it also checks Roblox using the environment's API key. A running deployment can update the state after you read it.
 

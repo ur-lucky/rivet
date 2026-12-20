@@ -274,7 +274,12 @@ fn run(cli: Cli) -> Result<i32> {
             let keys =
                 publish::target_keys(&p, target.place.as_deref(), target.file.as_deref(), None)?;
             let c = Cloud::new()?;
-            if store.data.active.is_none() {
+            let supersede = publish::can_supersede(
+                store.data.active.as_ref(),
+                &keys,
+                options.version.as_deref(),
+            );
+            if store.data.active.is_none() || supersede {
                 for key in &keys {
                     publish::input_path(&p, key, target.file.as_deref())?;
                     c.verify(&p.universe(), &id(&p.places[key].place_id)?)?;
@@ -293,7 +298,10 @@ fn run(cli: Cli) -> Result<i32> {
                 &c,
                 target.place.as_deref(),
                 target.file.as_deref(),
-                publish::Publication::Deploy,
+                publish::Publication::Deploy {
+                    version: options.version.as_deref(),
+                    supersede,
+                },
                 |s| {
                     catalog::sync(&p, s, &c, false, false, options.badge_budget)?;
                     settings::sync(&p, s, &c, false, accept_private_server_price)

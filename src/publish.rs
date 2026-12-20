@@ -143,9 +143,70 @@ pub fn target_keys(
 }
 
 pub enum Publication<'a> {
-    Deploy,
+    Deploy {
+        version: Option<&'a str>,
+        supersede: bool,
+    },
     Publish,
     Rollback(&'a str, bool),
+}
+
+// Versionless schema-6 checkpoints need independent evidence of the terminal
+// failure. Require an operator to identify the exact rejected file and version.
+fn legacy_version(active: &Release) -> Option<String> {
+    if active.artifacts.len() != 1 || active.deploy_version.is_some() {
+        return None;
+    }
+    let evidence = std::env::var("RIVET_LEGACY_REJECTED_DEPLOY").ok()?;
+    let (version, sha) = evidence.split_once('@')?;
+    let artifact = active.artifacts.values().next()?;
+    (sha.len() == 64 && sha == artifact.sha256).then(|| version.to_owned())
+}
+
+pub fn can_supersede(active: Option<&Release>, keys: &[String], incoming: Option<&str>) -> bool {
+    let (Some(a), Some(incoming)) = (active, incoming) else {
+        return false;
+    };
+    if a.invocation.is_none()
+        || a.command() != ReleaseCommand::Deploy
+        || a.rollback_of.is_some()
+        || a.closed_early
+        || !a.versions.is_empty()
+        || !a.operations.is_empty()
+        || a.restart_started
+        || a.pre_upload_max_versions.len() != 1
+        || !a
+            .pre_upload_max_versions
+            .keys()
+            .all(|k| a.artifacts.contains_key(k))
+        || !a.artifacts.keys().all(|k| keys.contains(k))
+        || if a.requested_places.is_empty() {
+            !a.artifacts.keys().eq(keys.iter())
+        } else {
+            a.requested_places != keys
+        }
+    {
+        return false;
+    }
+    let previous = match a.upload_rejected {
+        Some(true) => a.deploy_version.clone(),
+        Some(false) => return false,
+        None => legacy_version(a),
+    };
+    let Some(old) = previous.and_then(|s| semver::Version::parse(&s).ok()) else {
+        return false;
+    };
+    semver::Version::parse(incoming).is_ok_and(|new| new.cmp_precedence(&old).is_gt())
+}
+
+// Save this history entry together with the replacement checkpoint. Until
+// then, failures in preflight, backups or reconciliation leave the old one active.
+fn archive_rejected(s: &mut Store) {
+    if let Some(mut old) = s.data.active.take() {
+        old.closed_early = true;
+        println!("superseding rejected deploy {}", old.id);
+        s.data.releases.push(old);
+    }
 }
 
 fn already_live(s: &Store, artifact: &Artifact, live: Option<&str>) -> bool {
@@ -209,10 +270,10 @@ pub fn run(
     publication: Publication<'_>,
     reconcile: impl FnOnce(&mut Store) -> Result<()>,
 ) -> Result<()> {
-    let command = match publication {
-        Publication::Deploy => ReleaseCommand::Deploy,
-        Publication::Publish => ReleaseCommand::Publish,
-        Publication::Rollback(_, _) => ReleaseCommand::Rollback,
+    let (command, version, supersede) = match publication {
+        Publication::Deploy { version, supersede } => (ReleaseCommand::Deploy, version, supersede),
+        Publication::Publish => (ReleaseCommand::Publish, None, false),
+        Publication::Rollback(_, _) => (ReleaseCommand::Rollback, None, false),
     };
     let rollback = match publication {
         Publication::Rollback(id, before) => Some((id, before)),
@@ -230,7 +291,8 @@ pub fn run(
     let keys = target_keys(p, place, file, old)?;
     let before_flag = rollback.is_some_and(|(_, before)| before);
     let rollback_id = rollback.map(|(id, _)| id);
-    let active = s.data.active.as_ref();
+    let replaced = s.data.active.as_ref().filter(|_| supersede);
+    let active = s.data.active.as_ref().filter(|_| !supersede);
     if let Some(a) = active {
         ensure!(
             command == a.command(),
@@ -238,13 +300,22 @@ pub fn run(
             a.id,
             a.command().name()
         );
+        // A retry can finish a pending operation without reading the supplied
+        // file. Never report the old publication as a different deployment.
+        if let (Some(saved), Some(requested)) = (&a.deploy_version, version) {
+            ensure!(
+                saved == requested,
+                "release {} is unfinished; resume the original build at version {saved}",
+                a.id
+            );
+        }
         ensure!(
             a.rollback_of.as_deref() == rollback_id
                 && a.rollback_before == before_flag
                 && if a.requested_places.is_empty() {
                     a.artifacts.keys().eq(keys.iter())
                 } else {
-                    matches!(publication, Publication::Deploy) && keys == a.requested_places
+                    command == ReleaseCommand::Deploy && keys == a.requested_places
                 },
             "release {} is unfinished; resume with the same targets",
             a.id
@@ -286,6 +357,21 @@ pub fn run(
     }
     let mut previous_versions = Map::new();
     for (key, target) in &targets {
+        if let Some(a) = replaced.filter(|a| a.artifacts.contains_key(key)) {
+            ensure!(
+                a.artifacts[key].place_id == target.place_id,
+                "unfinished place binding changed"
+            );
+            let max = backup::recheck(cloud, key, &target.place_id, &a.previous_versions)?;
+            ensure!(
+                a.pre_upload_max_versions
+                    .get(key)
+                    .is_none_or(|saved| *saved == max),
+                "published history changed since the rejected upload for {key}"
+            );
+            previous_versions.insert(key.clone(), a.previous_versions[key].clone());
+            continue;
+        }
         let prior = match active.and_then(|r| r.predecessor(key)) {
             Some(saved) => saved.map(str::to_owned),
             None if sources.contains_key(key) => backup::published(cloud, &target.place_id)?,
@@ -311,7 +397,7 @@ pub fn run(
         }
         resume_submitted(s, cloud, command)?;
     } else {
-        if matches!(publication, Publication::Deploy) {
+        if command == ReleaseCommand::Deploy {
             targets.retain(|key, artifact| {
                 if already_live(s, artifact, previous_versions[key].as_deref()) {
                     println!(
@@ -327,6 +413,10 @@ pub fn run(
             });
             if targets.is_empty() {
                 reconcile(s)?;
+                if supersede {
+                    archive_rejected(s);
+                    s.save()?;
+                }
                 println!("No place uploads needed.");
                 return Ok(());
             }
@@ -345,8 +435,13 @@ pub fn run(
             None
         };
         reconcile(s)?;
+        if supersede {
+            archive_rejected(s);
+        }
         s.data.active = Some(Release {
             id,
+            deploy_version: version.map(str::to_owned),
+            upload_rejected: Some(false),
             invocation: Some(Invocation {
                 command,
                 place: place.map(str::to_owned),
@@ -411,6 +506,7 @@ pub fn run(
         active
             .pre_upload_max_versions
             .insert(k.clone(), max_version);
+        active.upload_rejected = Some(false);
         active.operations.insert(k.clone(), "submitting".into());
         s.save()?;
         let response = match cloud.send(
@@ -421,8 +517,7 @@ pub fn run(
             Ok(response) => response,
             Err(error) => {
                 if crate::cloud::rejected(&error) {
-                    s.data.active.as_mut().unwrap().operations.remove(&k);
-                    s.save()?;
+                    record_rejection(s, &k)?;
                 }
                 return Err(error);
             }
@@ -579,12 +674,20 @@ pub fn parse_operation_status(result: &serde_json::Value, place_id: &str) -> Res
     Ok(UploadStatus::Published(id(&asset["revisionId"])?))
 }
 
+fn record_rejection(s: &mut Store, key: &str) -> Result<()> {
+    let active = s.data.active.as_mut().context("no incomplete release")?;
+    active.operations.remove(key);
+    active.upload_rejected = Some(true);
+    s.save()
+}
+
 fn record_status(s: &mut Store, key: &str, status: UploadStatus) -> Result<UploadStatus> {
     let active = s.data.active.as_mut().context("no incomplete release")?;
     match &status {
         UploadStatus::Pending => return Ok(status),
         UploadStatus::Failed(_) => {
-            active.operations.remove(key);
+            record_rejection(s, key)?;
+            return Ok(status);
         }
         UploadStatus::Published(version) => {
             active.versions.insert(key.into(), version.clone());

@@ -247,6 +247,8 @@ class API(BaseHTTPRequestHandler):
             if json.loads(body["request"]) != {"assetId": pid, "assetType": "Place", "published": True}:
                 return self.reply({"error": "bad publish metadata"}, 400)
             self.server.uploads.append((pid, body["fileContent"]))
+            if self.server.reject_upload:
+                return self.reply({"error": "rejected upload"}, 400)
             if self.server.lose_response_for == pid:
                 self.server.lose_response_for = None
                 self.commit_upload(len(self.server.uploads))
@@ -308,6 +310,7 @@ class Workflow(unittest.TestCase):
         self.db.product_icon_updates = 0
         self.db.uncertain_badge = False
         self.db.uncertain_upload = False
+        self.db.reject_upload = False
         self.db.pending_op = False
         self.db.poll_unavailable = False
         self.db.expired_operation = False
@@ -610,7 +613,7 @@ class Workflow(unittest.TestCase):
         self.save()
         self.assertIn("no recorded predecessor", self.cli("rollback", unknown["id"], "--before", code=1))
         self.cli("rollback", old["id"], "--before")
-        self.assertEqual(json.loads(path.read_text())["schema"], 6)
+        self.assertEqual(json.loads(path.read_text())["schema"], 7)
         self.assertEqual(self.db.uploads[-1], ("201", b"<roblox!legacy"))
         self.db.history["201","2"] = True,b"<roblox!mismatched"
         self.assertIn("digest mismatch", self.cli("rollback", old["id"], "--before", code=1))
@@ -876,6 +879,111 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.db.settings["privateServerPriceRobux"], 30)
         self.assertEqual(self.db.media["icon"], "assets/403")
         self.assertEqual(self.db.uploads, [])
+
+    def rejected_deploy(self, multi=False):
+        self.backups(multi=multi)
+        self.config.pop("backup")
+        self.config["settings"] = {"restartAfterPublish": True}
+        self.save()
+        self.cli("provision", "--version", "0.0.0-dev.87+abc")
+        self.db.fail_place = "202" if multi else "201"
+        self.assertIn("mock terminal failure",
+                      self.cli("deploy", "--version", "0.0.0-dev.87+abc", code=1))
+        active = json.loads(self.cli("releases"))["active"]
+        self.assertTrue(active["upload_rejected"])
+        self.assertNotIn("world" if multi else "lobby", active["operations"])
+        (self.root / "lobby.rbxlx").write_bytes(b'<roblox version="4">new</roblox>')
+        return active
+
+    def test_newer_deploy_supersedes_rejected_version_only(self):
+        failed = self.rejected_deploy()
+        report = self.cli("recover")
+        self.assertIn("rejected the last upload", report)
+        self.assertIn("0.0.0-dev.87+abc", report)
+        self.cli("provision", "--version", "0.0.0-dev.100+new")
+        for version in ("0.0.0-dev.9", "0.0.0-dev.87+different", "broken", None):
+            args = ["--version", version] if version else []
+            self.cli("deploy", *args, code=1)
+            self.assertEqual(json.loads(self.cli("releases"))["active"], failed)
+        self.assertEqual(len(self.db.uploads), 1)
+        self.cli("deploy", "--version", "0.0.0-dev.100+new")
+        state = json.loads(self.cli("releases"))
+        self.assertIsNone(state["active"])
+        old, new = state["releases"]
+        self.assertEqual(old, dict(failed, closed_early=True))
+        self.assertEqual(new["deploy_version"], "0.0.0-dev.100+new")
+        self.assertEqual(len(self.db.uploads), 2)
+        self.assertEqual(self.db.uploads[-1][1], (self.root / "lobby.rbxlx").read_bytes())
+        self.assertEqual(self.db.restarts, 1)
+
+    def test_rejected_retry_losing_response_blocks_supersession(self):
+        self.backups()
+        self.cli("provision")
+        self.db.reject_upload = True
+        self.cli("deploy", "--version", "1.0.0", code=1)
+        self.assertTrue(json.loads(self.cli("releases"))["active"]["upload_rejected"])
+        self.db.reject_upload = False
+        self.db.uncertain_upload = True
+        self.cli("deploy", "--version", "1.0.0", code=1)
+        uncertain = json.loads(self.cli("releases"))["active"]
+        self.assertFalse(uncertain["upload_rejected"])
+        self.assertEqual(uncertain["operations"], {"lobby": "submitting"})
+        self.cli("deploy", "--version", "2.0.0", code=1)
+        self.assertEqual(json.loads(self.cli("releases"))["active"], uncertain)
+
+    def test_legacy_rejection_needs_exact_evidence(self):
+        old = self.rejected_deploy()
+        path = self.root / ".rivet/universes/101/state.json"
+        state = json.loads(path.read_text())
+        state["schema"] = 6
+        del old["upload_rejected"], old["deploy_version"]
+        state["active"] = old
+        path.write_text(json.dumps(state))
+        self.cli("provision", "--version", "0.0.0-dev.90+new")
+        args = ("deploy", "--version", "0.0.0-dev.90+new")
+        sha = old["artifacts"]["lobby"]["sha256"]
+        for evidence in (None, "0.0.0-dev.87@" + "0"*64, "0.0.0-dev.91@" + sha):
+            self.tools_env["RIVET_LEGACY_REJECTED_DEPLOY"] = evidence
+            self.cli(*args, code=1)
+            self.assertEqual(json.loads(self.cli("releases"))["active"], old)
+        self.tools_env["RIVET_LEGACY_REJECTED_DEPLOY"] = "0.0.0-dev.87+abc@" + sha
+        self.assertIn("superseding rejected", self.cli(*args))
+        self.assertEqual(len(self.db.uploads), 2)
+        self.assertEqual(self.db.restarts, 1)
+
+    def test_supersession_preserves_partial_deploys(self):
+        old = self.rejected_deploy(multi=True)
+        self.assertIn("lobby", old["versions"])
+        self.cli("deploy", "--version", "0.0.0-dev.90", code=1)
+        self.assertEqual(json.loads(self.cli("releases"))["active"], old)
+        self.assertEqual(len(self.db.uploads), 2)
+        self.assertEqual(self.db.restarts, 0)
+
+    def test_supersession_preserves_uncertain_deploys(self):
+        old = self.rejected_deploy()
+        path = self.root / ".rivet/universes/101/state.json"
+        state = json.loads(path.read_text())
+        for changes in ({"restart_started": True}, {"versions": {"lobby": "3"}},
+                        {"operations": {"lobby": "submitting"}},
+                        {"operations": {"lobby": "operations/2"}},
+                        {"upload_rejected": False}, {"pre_upload_max_versions": {"other": 0}}):
+            state["active"] = dict(old, **changes)
+            path.write_text(json.dumps(state))
+            self.cli("deploy", "--version", "0.0.0-dev.90", code=1)
+            self.assertEqual(json.loads(self.cli("releases"))["active"], state["active"])
+        self.assertEqual(len(self.db.uploads), 1)
+        self.assertEqual(self.db.restarts, 0)
+
+    def test_supersession_rechecks_live_place_and_inputs(self):
+        failed = self.rejected_deploy()
+        args = ("deploy", "--version", "0.0.0-dev.90")
+        self.cli(*args, "--file", "absent.rbxl", code=1)
+        self.db.history["201", "8"] = True, b"<roblox!from Studio"
+        self.db.live_versions["201"] = "8"
+        self.assertIn("lobby changed", self.cli(*args, code=1))
+        self.assertEqual(json.loads(self.cli("releases"))["active"], failed)
+        self.assertEqual(len(self.db.uploads), 1)
+        self.assertEqual(self.db.restarts, 0)
 
     def test_deploy_skips_unchanged_files_and_reconciles_drift(self):
         self.backups(multi=True)
@@ -1739,7 +1847,7 @@ class Workflow(unittest.TestCase):
         cmd = ("state", "migrate", "--from-config", "rivet.json", "--to-config", "to.json")
         self.cli(*cmd)
         self.cli(*cmd)
-        self.assertEqual(json.loads(self.db.objects[dest_key])["schema"], 6)
+        self.assertEqual(json.loads(self.db.objects[dest_key])["schema"], 7)
         self.assertEqual(path.read_bytes(), original)
         different = json.dumps({**old, "generated_version": "different"}).encode()
         self.db.objects[dest_key] = different

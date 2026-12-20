@@ -93,6 +93,9 @@ fn context(p: &Project, config: Option<&Path>) -> String {
 
 fn resume_command(cmd: &str, r: &Release) -> String {
     let mut resume = format!("{cmd} {}", r.command().name());
+    if let Some(version) = &r.deploy_version {
+        resume.push_str(&format!(" --version {}", quote(version)));
+    }
     if let Some(source) = &r.rollback_of {
         resume.push_str(&format!(" {}", quote(source)));
         if r.rollback_before {
@@ -315,6 +318,9 @@ fn report(state: &State, cmd: &str, check_roblox: bool) {
     if let Some(r) = &state.active {
         let id = &r.id;
         println!("Unfinished release {id}");
+        if r.upload_rejected == Some(true) {
+            println!("  Roblox rejected the last upload.");
+        }
         if let Some(source) = &r.rollback_of {
             if r.rollback_before {
                 println!("  Restoring the versions replaced by release {source}.");

@@ -16,7 +16,7 @@ use std::{
 use tokio::runtime::Runtime;
 
 // Older writers discard unknown release fields when saving the entire state file.
-const STATE_SCHEMA: u32 = 6;
+const STATE_SCHEMA: u32 = 7;
 
 pub fn hash(b: &[u8]) -> String {
     format!("{:x}", Sha256::digest(b))
@@ -82,6 +82,12 @@ pub struct Invocation {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct Release {
     pub id: String,
+    // Code generation can run again while this deploy is waiting for a retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deploy_version: Option<String>,
+    // None identifies old checkpoints that did not distinguish rejection from manual recovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_rejected: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invocation: Option<Invocation>,
     #[serde(default)]
