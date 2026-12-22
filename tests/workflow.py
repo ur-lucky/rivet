@@ -98,6 +98,9 @@ class API(BaseHTTPRequestHandler):
         if path.startswith("/rivet-state/"):
             if path not in db.objects:
                 return self.reply({}, 404)
+            if path == getattr(db, "replace_lock", None):
+                db.replace_lock = None
+                db.objects[path] = b"new owner"
             data = db.objects[path]
             self.send_response(200)
             self.send_header("ETag", '"' + hashlib.md5(data).hexdigest() + '"')
@@ -223,6 +226,14 @@ class API(BaseHTTPRequestHandler):
 
     def do_PATCH(self):
         path = urlsplit(self.path).path
+        if path == "/assets/v1/assets/201" and "updateMask=" not in self.path:
+            self.server.requests_started += 1
+            if self.server.interrupt == "reject":
+                return self.reply({"message": "fixture rejected before upload"}, 413)
+            if self.server.interrupt == "drop":
+                self.rfile.read(128)
+                self.close_connection = True
+                return
         body = self.body()
         if path == "/legacy-badges/v1/badges/912":
             self.server.badges["912"].update(body)
@@ -271,11 +282,16 @@ class API(BaseHTTPRequestHandler):
         data = self.rfile.read(int(self.headers["Content-Length"]))
         if not path.startswith("/rivet-state/"):
             return self.reply({}, 404)
-        if path.endswith("/lock"):
-            if self.headers.get("If-None-Match") != "*":
-                return self.reply({}, 400)
+        if path == getattr(self.server, "replace_state", None):
+            self.server.objects[path] = b"another writer"
+            self.server.replace_state = None
+        if path.endswith(("/lock", "/state.json")):
             if path in self.server.objects:
-                return self.reply({}, 412)
+                tag = '"' + hashlib.md5(self.server.objects[path]).hexdigest() + '"'
+                if self.headers.get("If-Match") != tag:
+                    return self.reply({}, 412)
+            elif self.headers.get("If-None-Match") != "*":
+                return self.reply({}, 400)
         self.server.objects[path] = data
         self.send_response(200)
         self.send_header("ETag", '"' + hashlib.md5(data).hexdigest() + '"')
@@ -283,7 +299,12 @@ class API(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_DELETE(self):
-        self.server.objects.pop(urlsplit(self.path).path, None)
+        path = urlsplit(self.path).path
+        if path.endswith("/lock") and path in self.server.objects:
+            tag = '"' + hashlib.md5(self.server.objects[path]).hexdigest() + '"'
+            if self.headers.get("If-Match") != tag:
+                return self.reply({}, 412)
+        self.server.objects.pop(path, None)
         self.reply({})
 
 
@@ -310,6 +331,8 @@ class Workflow(unittest.TestCase):
         self.db.product_icon_updates = 0
         self.db.uncertain_badge = False
         self.db.uncertain_upload = False
+        self.db.requests_started = 0
+        self.db.interrupt = None
         self.db.reject_upload = False
         self.db.pending_op = False
         self.db.poll_unavailable = False
@@ -613,7 +636,7 @@ class Workflow(unittest.TestCase):
         self.save()
         self.assertIn("no recorded predecessor", self.cli("rollback", unknown["id"], "--before", code=1))
         self.cli("rollback", old["id"], "--before")
-        self.assertEqual(json.loads(path.read_text())["schema"], 7)
+        self.assertEqual(json.loads(path.read_text())["schema"], 8)
         self.assertEqual(self.db.uploads[-1], ("201", b"<roblox!legacy"))
         self.db.history["201","2"] = True,b"<roblox!mismatched"
         self.assertIn("digest mismatch", self.cli("rollback", old["id"], "--before", code=1))
@@ -915,6 +938,113 @@ class Workflow(unittest.TestCase):
         self.assertEqual(len(self.db.uploads), 2)
         self.assertEqual(self.db.uploads[-1][1], (self.root / "lobby.rbxlx").read_bytes())
         self.assertEqual(self.db.restarts, 1)
+
+    def tracked(self, n=140, *, candidate=False, retry=None, code=1,sha=None):
+        version = f"1.0.0-rc.{n}" if candidate else f"0.0.0-dev.{n}+{n:08x}"
+        source = {"sha": sha or f"{n:040x}", "run_id": n, "run_attempt": 1,
+                  "release_id": n if candidate else None}
+        args = ["--env", "staging" if candidate else "dev", "deploy", "--place", "lobby",
+                "--version", version, "--upload-source", json.dumps(source)]
+        if retry:
+            args += ["--retry-upload", retry]
+        return self.cli(*args, code=code)
+
+    def age_submission(self, seconds=1):
+        path = self.root / ".rivet/universes/101/state.json"
+        state = json.loads(path.read_text())
+        state["active"]["upload"]["uncertain_since"] = seconds
+        path.write_text(json.dumps(state))
+
+    def test_tracked_replacement_shares_limit_across_versions(self):
+        self.config["settings"] = {"restartAfterPublish": True}
+        self.backups()
+        self.cli("provision")
+        self.db.history["201", "1325"] = True, b'<roblox version="4">old</roblox>'
+        self.db.uncertain_upload = True
+        self.assertIn("500", self.tracked())
+        status = lambda: json.loads(self.cli("upload-status", "--place", "lobby"))
+        first = status()
+        self.assertEqual(first["action"], "wait")
+        original = first["active"]["id"]
+        self.assertIn("waiting", self.tracked(142, retry=original))
+        self.age_submission(None)
+        self.assertEqual(status()["action"], "observe")
+        self.assertEqual(json.loads(self.cli("upload-status", "--place", "lobby", "--observe"))["action"], "wait")
+        self.age_submission()
+        self.assertEqual(status()["action"], "retry")
+        (self.root / "lobby.rbxlx").write_bytes(b"rebuild")
+        self.assertIn("exact saved build", self.tracked(retry=original))
+        self.assertIn("original source", self.tracked(sha="a"*40, retry=original))
+        self.tracked(142, retry=original)
+        second = status()
+        self.assertEqual(second["action"], "wait")
+        self.assertEqual(second["active"]["upload"]["incident"],first["active"]["upload"]["incident"])
+        self.assertEqual(second["attempts_left"], 1)
+        self.age_submission()
+        self.assertIn("does not match", self.tracked(143, retry=original))
+        self.tracked(142, retry=second["active"]["id"])
+        self.age_submission()
+        last = status()
+        self.assertEqual(last["action"], "exhausted")
+        self.assertIn("limit", self.tracked(144, retry=last["active"]["id"]))
+        self.assertEqual(self.db.requests_started, 3)
+        self.assertEqual(self.db.restarts, 0)
+        self.assertTrue(all(a["closed_early"] for a in json.loads(self.cli("releases"))["releases"]))
+
+    def test_tracked_lost_success_is_reconciled_without_repeating_upload(self):
+        self.config["settings"] = {"restartAfterPublish": True}
+        self.backups()
+        self.cli("provision")
+        self.db.lose_response_for = "201"
+        self.tracked()
+        self.age_submission()
+        state = json.loads(self.cli("upload-status", "--place", "lobby"))
+        self.assertEqual(state["action"], "resume")
+        a = state["active"]
+        self.assertIn("changed", self.tracked(142, retry=a["id"]))
+        args = ["deploy","--place","lobby","--version",a["deploy_version"],"--resume-upload",a["id"]]
+        self.cli(*args)
+        self.cli(*args,code=1)
+        self.assertEqual(self.db.requests_started, 1)
+        self.assertEqual(self.db.restarts, 1)
+        self.assertEqual(json.loads(self.cli("upload-status","--place","lobby"))["action"], "idle")
+        verify = ["verify-live", "--place", "lobby", "--sha256", a["artifacts"]["lobby"]["sha256"]]
+        self.cli(*verify)
+        self.db.supersede_on_download = ("201", "1")
+        self.assertIn("live place changed", self.cli(*verify, code=1))
+
+    def test_tracked_staging_and_production_boundaries(self):
+        self.config["settings"] = {"restartAfterPublish": True}
+        self.backups()
+        env = self.config["environments"]
+        env["production"] = env["staging"] = env["dev"]
+        self.save()
+        self.cli("--env","staging","provision")
+        self.db.uncertain_upload = True
+        self.tracked(1,candidate=True)
+        a = json.loads(self.cli("releases"))["active"]
+        self.age_submission()
+        self.assertIn("dev or staging", self.cli("--env","production","deploy","--place","lobby",
+            "--version","1.0.0","--upload-source",json.dumps(a["upload"]["source"]),code=1))
+        self.db.uncertain_upload = False
+        self.tracked(2,candidate=True,retry=a["id"],code=0)
+        self.assertEqual(self.db.requests_started, 2)
+        self.assertEqual(self.db.restarts, 1)
+
+    def test_interrupted_body_is_never_replayed(self):
+        self.cli("provision")
+        (self.root / "lobby.rbxlx").write_bytes(b"x" * (8 * 1024 * 1024))
+        self.db.interrupt = "reject"
+        message = self.cli("deploy", "--version", "1.0.0", code=1)
+        self.assertIn("413", message)
+        self.assertNotIn("receiver is gone", message)
+        self.assertTrue(json.loads(self.cli("releases"))["active"]["upload_rejected"])
+        self.assertEqual(self.db.requests_started, 1)
+        self.db.interrupt = "drop"
+        message = self.cli("deploy", "--version", "1.0.0", code=1)
+        self.assertNotIn("receiver is gone", message)
+        self.assertEqual(json.loads(self.cli("releases"))["active"]["operations"], {"lobby": "submitting"})
+        self.assertEqual(self.db.requests_started, 2)
 
     def test_rejected_retry_losing_response_blocks_supersession(self):
         self.backups()
@@ -1847,7 +1977,7 @@ class Workflow(unittest.TestCase):
         cmd = ("state", "migrate", "--from-config", "rivet.json", "--to-config", "to.json")
         self.cli(*cmd)
         self.cli(*cmd)
-        self.assertEqual(json.loads(self.db.objects[dest_key])["schema"], 7)
+        self.assertEqual(json.loads(self.db.objects[dest_key])["schema"], 8)
         self.assertEqual(path.read_bytes(), original)
         different = json.dumps({**old, "generated_version": "different"}).encode()
         self.db.objects[dest_key] = different
@@ -1902,6 +2032,39 @@ class Workflow(unittest.TestCase):
         for cmd in commands[2:]:
             self.cli(*shlex.split(cmd), root=clean)
         self.assertEqual(self.db.uploads, [("201", target.read_bytes())] * 2)
+
+    def test_stale_writer_cannot_overwrite_state_or_release_a_new_lock(self):
+        self.config["state"] = {"bucket": "rivet-state", "prefix": "test",
+            "endpoint": f"http://127.0.0.1:{self.db.server_port}", "region": "us-east-1"}
+        self.save()
+        lock = "/rivet-state/test/universes/101/lock"
+        state = "/rivet-state/test/universes/101/state.json"
+        self.db.replace_lock = lock
+        self.assertIn("S3 lock owner changed", self.cli("provision", code=1))
+        self.assertEqual(self.db.objects, {lock: b"new owner"})
+        self.db.objects.pop(lock)
+        self.db.replace_state = state
+        self.assertIn("saving checkpoint conditionally", self.cli("provision", code=1))
+        self.assertEqual(self.db.objects, {state: b"another writer"})
+
+    def test_tracked_known_operation_and_history_fail_closed(self):
+        self.backups()
+        self.cli("provision")
+        self.db.uncertain_upload = True
+        self.tracked()
+        self.age_submission()
+        a = json.loads(self.cli("releases"))["active"]
+        self.db.deny_history = "201"
+        self.tracked(142, retry=a["id"])
+        self.db.deny_history = None
+        path = self.root / ".rivet/universes/101/state.json"
+        saved = json.loads(path.read_text())
+        saved["active"]["operations"]["lobby"] = "operations/1"
+        path.write_text(json.dumps(saved))
+        self.db.pending_op = True
+        self.assertEqual(json.loads(self.cli("upload-status", "--place", "lobby"))["action"], "pending")
+        self.tracked(142, retry=a["id"])
+        self.assertEqual(self.db.requests_started, 1)
 
     def test_s3_lock_and_stateless_runner(self):
         self.config["state"] = {"bucket": "rivet-state", "prefix": "test",

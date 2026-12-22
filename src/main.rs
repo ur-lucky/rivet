@@ -10,6 +10,7 @@ mod publish;
 mod recovery;
 mod settings;
 mod state;
+mod upload;
 
 use crate::{
     catalog::Kind,
@@ -122,6 +123,29 @@ enum Action {
         accept_private_server_price: bool,
         #[command(flatten)]
         target: Target,
+        /// Track a single dev or staging upload using its verified CI source (JSON)
+        #[arg(long)]
+        upload_source: Option<String>,
+        /// Replace this exact unconfirmed release after the grace period
+        #[arg(long, requires = "upload_source")]
+        retry_upload: Option<String>,
+        /// Resume a known submission only, never initiate a new upload
+        #[arg(long, conflicts_with_all = ["upload_source", "retry_upload"])]
+        resume_upload: Option<String>,
+    },
+    /// Verify the live published file before recording a deployment receipt
+    VerifyLive {
+        #[arg(long)]
+        place: String,
+        #[arg(long)]
+        sha256: String,
+    },
+    /// Print the next recovery action as JSON. Only --observe may save a missing timestamp
+    UploadStatus {
+        #[arg(long)]
+        place: String,
+        #[arg(long)]
+        observe: bool,
     },
     /// Publish exact bytes from an explicit or configured file. Exit 4 requests upload recovery
     Publish(Target),
@@ -199,6 +223,23 @@ fn run(cli: Cli) -> Result<i32> {
         return Ok(0);
     }
     let p = Project::load(cli.config.as_deref(), &cli.env)?;
+    if let Action::VerifyLive { place, sha256 } = &cli.command {
+        let cloud = Cloud::new()?;
+        let place_id = id(&p.places.get(place).context("unknown place")?.place_id)?;
+        cloud.verify(&p.universe(), &place_id)?;
+        let live = backup::published(&cloud, &place_id)?.context("no live publication")?;
+        ensure!(
+            state::hash(&cloud.place_bytes(&place_id, &live)?) == *sha256
+                && backup::published(&cloud, &place_id)?.as_ref() == Some(&live),
+            "live place changed or differs from expected file; review before reporting success"
+        );
+        println!("verified {place} v{live}");
+        return Ok(0);
+    }
+    if let Action::UploadStatus { place, observe } = &cli.command {
+        println!("{}", upload::report(&p, place, *observe)?);
+        return Ok(0);
+    }
     if let Action::Recover(options) = &cli.command {
         recovery::run(&p, cli.config.as_deref(), options)?;
         return Ok(0);
@@ -216,7 +257,11 @@ fn run(cli: Cli) -> Result<i32> {
         Store::open(&p)?
     };
     match cli.command {
-        Action::Init { .. } | Action::State { .. } | Action::Recover(_) => unreachable!(),
+        Action::Init { .. }
+        | Action::State { .. }
+        | Action::Recover(_)
+        | Action::UploadStatus { .. }
+        | Action::VerifyLive { .. } => unreachable!(),
         Action::Generate { version } => codegen::generate(&p, &mut store, version.as_deref())?,
         Action::Discover { .. } => unreachable!(),
         Action::Adopt { kind, key, id } => {
@@ -270,15 +315,45 @@ fn run(cli: Cli) -> Result<i32> {
             options,
             accept_private_server_price,
             target,
+            upload_source,
+            retry_upload,
+            resume_upload,
         } => {
             let keys =
                 publish::target_keys(&p, target.place.as_deref(), target.file.as_deref(), None)?;
             let c = Cloud::new()?;
-            let supersede = publish::can_supersede(
-                store.data.active.as_ref(),
+            if let Some(expected) = resume_upload {
+                let a = store
+                    .data
+                    .active
+                    .as_ref()
+                    .context("no matching active upload")?;
+                ensure!(
+                    a.id == expected
+                        && a.upload.as_ref().is_some_and(|t| t.environment == p.env)
+                        && a.deploy_version == options.version
+                        && keys.len() == 1
+                        && a.artifacts.len() == 1
+                        && (a.operations.contains_key(&keys[0])
+                            || a.versions.contains_key(&keys[0])),
+                    "cannot resume a different or unsubmitted upload"
+                );
+            }
+            let upload = upload::prepare(
+                &p,
+                &store,
+                &c,
                 &keys,
                 options.version.as_deref(),
-            );
+                upload_source.as_deref(),
+                retry_upload.as_deref(),
+            )?;
+            let supersede = retry_upload.is_some()
+                || publish::can_supersede(
+                    store.data.active.as_ref(),
+                    &keys,
+                    options.version.as_deref(),
+                );
             if store.data.active.is_none() || supersede {
                 for key in &keys {
                     publish::input_path(&p, key, target.file.as_deref())?;
@@ -301,6 +376,7 @@ fn run(cli: Cli) -> Result<i32> {
                 publish::Publication::Deploy {
                     version: options.version.as_deref(),
                     supersede,
+                    upload,
                 },
                 |s| {
                     catalog::sync(&p, s, &c, false, false, options.badge_budget)?;

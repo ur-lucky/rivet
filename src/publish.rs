@@ -5,7 +5,7 @@ use crate::{
     state::{Artifact, Invocation, Release, ReleaseCommand, Store, hash},
 };
 use anyhow::{Context, Result, bail, ensure};
-use reqwest::{Method, blocking::multipart::Part};
+use reqwest::blocking::multipart::Part;
 use serde_json::json;
 use std::{
     fs,
@@ -146,6 +146,7 @@ pub enum Publication<'a> {
     Deploy {
         version: Option<&'a str>,
         supersede: bool,
+        upload: Option<crate::upload::Attempt>,
     },
     Publish,
     Rollback(&'a str, bool),
@@ -167,7 +168,8 @@ pub fn can_supersede(active: Option<&Release>, keys: &[String], incoming: Option
     let (Some(a), Some(incoming)) = (active, incoming) else {
         return false;
     };
-    if a.invocation.is_none()
+    if a.upload.as_ref().is_some_and(|t| t.number > 1)
+        || a.invocation.is_none()
         || a.command() != ReleaseCommand::Deploy
         || a.rollback_of.is_some()
         || a.closed_early
@@ -201,10 +203,14 @@ pub fn can_supersede(active: Option<&Release>, keys: &[String], incoming: Option
 
 // Save this history entry together with the replacement checkpoint. Until
 // then, failures in preflight, backups or reconciliation leave the old one active.
-fn archive_rejected(s: &mut Store) {
+fn archive_superseded(s: &mut Store) {
     if let Some(mut old) = s.data.active.take() {
         old.closed_early = true;
-        println!("superseding rejected deploy {}", old.id);
+        if old.operations.is_empty() {
+            println!("superseding rejected deploy {}", old.id);
+        } else {
+            println!("retaining unconfirmed deploy {}", old.id);
+        }
         s.data.releases.push(old);
     }
 }
@@ -270,10 +276,14 @@ pub fn run(
     publication: Publication<'_>,
     reconcile: impl FnOnce(&mut Store) -> Result<()>,
 ) -> Result<()> {
-    let (command, version, supersede) = match publication {
-        Publication::Deploy { version, supersede } => (ReleaseCommand::Deploy, version, supersede),
-        Publication::Publish => (ReleaseCommand::Publish, None, false),
-        Publication::Rollback(_, _) => (ReleaseCommand::Rollback, None, false),
+    let (command, version, supersede, upload) = match &publication {
+        Publication::Deploy {
+            version,
+            supersede,
+            upload,
+        } => (ReleaseCommand::Deploy, *version, *supersede, upload.clone()),
+        Publication::Publish => (ReleaseCommand::Publish, None, false, None),
+        Publication::Rollback(_, _) => (ReleaseCommand::Rollback, None, false, None),
     };
     let rollback = match publication {
         Publication::Rollback(id, before) => Some((id, before)),
@@ -292,8 +302,15 @@ pub fn run(
     let before_flag = rollback.is_some_and(|(_, before)| before);
     let rollback_id = rollback.map(|(id, _)| id);
     let replaced = s.data.active.as_ref().filter(|_| supersede);
+    let retry_floor = replaced
+        .filter(|a| !a.operations.is_empty())
+        .map(|a| a.pre_upload_max_versions.clone());
     let active = s.data.active.as_ref().filter(|_| !supersede);
     if let Some(a) = active {
+        ensure!(
+            !(a.upload_rejected == Some(true) && a.upload.as_ref().is_some_and(|t| t.number > 1)),
+            "replacement rejected while earlier uploads remain unresolved; review and close the release first"
+        );
         ensure!(
             command == a.command(),
             "release {} is unfinished; resume with rivet {} (see rivet recover for targets)",
@@ -362,12 +379,23 @@ pub fn run(
                 a.artifacts[key].place_id == target.place_id,
                 "unfinished place binding changed"
             );
+            if retry_floor.is_some() && a.deploy_version.as_deref() == version {
+                ensure!(
+                    a.artifacts[key] == *target,
+                    "same version requires the exact saved build"
+                );
+            }
             let max = backup::recheck(cloud, key, &target.place_id, &a.previous_versions)?;
             ensure!(
                 a.pre_upload_max_versions
                     .get(key)
                     .is_none_or(|saved| *saved == max),
-                "published history changed since the rejected upload for {key}"
+                "published history changed since the {} upload for {key}",
+                if retry_floor.is_some() {
+                    "unconfirmed"
+                } else {
+                    "rejected"
+                }
             );
             previous_versions.insert(key.clone(), a.previous_versions[key].clone());
             continue;
@@ -412,9 +440,13 @@ pub fn run(
                 }
             });
             if targets.is_empty() {
+                ensure!(
+                    retry_floor.is_none(),
+                    "replacement already live while earlier upload is unresolved"
+                );
                 reconcile(s)?;
                 if supersede {
-                    archive_rejected(s);
+                    archive_superseded(s);
                     s.save()?;
                 }
                 println!("No place uploads needed.");
@@ -436,10 +468,11 @@ pub fn run(
         };
         reconcile(s)?;
         if supersede {
-            archive_rejected(s);
+            archive_superseded(s);
         }
         s.data.active = Some(Release {
             id,
+            upload,
             deploy_version: version.map(str::to_owned),
             upload_rejected: Some(false),
             invocation: Some(Invocation {
@@ -465,7 +498,11 @@ pub fn run(
             restart_started: false,
             rollback_of: rollback_id.map(str::to_owned),
         });
-        s.save()?;
+        // For a tracked single place, commit supersession and the submission
+        // checkpoint together. Preflight failure leaves the old record intact.
+        if s.data.active.as_ref().unwrap().upload.is_none() {
+            s.save()?;
+        }
     }
     let active = s.data.active.as_ref().unwrap();
     for key in sources.keys() {
@@ -503,29 +540,41 @@ pub fn run(
             Cloud::asset_form(&json!({"assetId":t.place_id,"assetType":"Place","published":true}))?
                 .part("fileContent", part);
         let active = s.data.active.as_mut().unwrap();
+        if let Some(floor) = &retry_floor {
+            ensure!(
+                floor.get(&k) == Some(&max_version),
+                "published history changed during recovery"
+            );
+        }
+        if let Some(attempt) = &mut active.upload {
+            attempt.submitted_at = crate::upload::now()?;
+            attempt.uncertain_since = None;
+        }
         active
             .pre_upload_max_versions
             .insert(k.clone(), max_version);
         active.upload_rejected = Some(false);
         active.operations.insert(k.clone(), "submitting".into());
         s.save()?;
-        let response = match cloud.send(
-            cloud
-                .request(Method::PATCH, &format!("/assets/v1/assets/{}", t.place_id))
-                .multipart(form),
-        ) {
+        let response = match cloud.upload_place(&t.place_id, form) {
             Ok(response) => response,
             Err(error) => {
                 if crate::cloud::rejected(&error) {
                     record_rejection(s, &k)?;
+                } else {
+                    crate::upload::observe(s, &k)?;
                 }
                 return Err(error);
             }
         };
-        let op = response["path"]
+        let Some(path) = response["path"]
             .as_str()
-            .context("missing publish operation path")?
-            .to_owned();
+            .filter(|path| crate::cloud::valid_operation(path))
+        else {
+            crate::upload::observe(s, &k)?;
+            bail!("missing or invalid publish operation path");
+        };
+        let op = path.to_owned();
         s.data
             .active
             .as_mut()

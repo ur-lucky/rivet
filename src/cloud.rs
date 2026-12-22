@@ -7,7 +7,7 @@ use reqwest::{
     },
 };
 use serde_json::{Value, json};
-use std::{fs, path::Path, time::Duration};
+use std::{fs, io::Read, path::Path, time::Duration};
 pub struct Cloud {
     client: Client,
     base: String,
@@ -82,6 +82,7 @@ impl Cloud {
         Ok(Self {
             client: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
                 .timeout(Duration::from_secs(180))
                 .build()?,
             base,
@@ -206,22 +207,40 @@ impl Cloud {
     pub fn send(&self, r: RequestBuilder) -> Result<Value> {
         Self::decode(r.send()?)
     }
+    // Blocking multipart streams use a separate producer. If Roblox rejects a request
+    // early, that producer can fail before reqwest returns the HTTP response.
+    pub fn upload_place(&self, place: &str, form: Form) -> Result<Value> {
+        let content_type = format!("multipart/form-data; boundary={}", form.boundary());
+        let mut body = Vec::new();
+        form.into_reader().read_to_end(&mut body)?;
+        self.send(
+            self.request(Method::PATCH, &format!("/assets/v1/assets/{place}"))
+                .header(reqwest::header::CONTENT_TYPE, content_type)
+                .body(body),
+        )
+    }
+
     fn decode(r: Response) -> Result<Value> {
         let status = r.status();
         let url = r.url().path().to_owned();
-        let body = r.text()?;
         if !status.is_success() {
             return Err(ApiError {
                 status,
-                body,
+                body: r
+                    .text()
+                    .unwrap_or_else(|_| "response body unavailable".into()),
                 path: url,
             }
             .into());
         }
+        let body = r
+            .text()
+            .with_context(|| format!("reading HTTP {status} from {url}"))?;
         if body.trim().is_empty() {
             Ok(Value::Null)
         } else {
-            Ok(serde_json::from_str(&body).with_context(|| format!("invalid JSON from {url}"))?)
+            Ok(serde_json::from_str(&body)
+                .with_context(|| format!("invalid JSON from {url} (HTTP {status})"))?)
         }
     }
     pub fn json(&self, m: Method, path: &str, value: &Value) -> Result<Value> {

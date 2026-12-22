@@ -3,10 +3,16 @@ use crate::{
     gist::Gist,
 };
 use anyhow::{Context, Result, ensure};
-use object_store::{ObjectStore, PutMode, aws::AmazonS3Builder, path::Path as Key};
+use object_store::{
+    ObjectStore, PutMode, UpdateVersion,
+    aws::{AmazonS3, AmazonS3Builder},
+    path::Path as Key,
+    signer::Signer,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::{
     collections::BTreeSet,
     fs::{self, File},
@@ -16,7 +22,7 @@ use std::{
 use tokio::runtime::Runtime;
 
 // Older writers discard unknown release fields when saving the entire state file.
-const STATE_SCHEMA: u32 = 7;
+const STATE_SCHEMA: u32 = 8;
 
 pub fn hash(b: &[u8]) -> String {
     format!("{:x}", Sha256::digest(b))
@@ -82,6 +88,8 @@ pub struct Invocation {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct Release {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<crate::upload::Attempt>,
     // Code generation can run again while this deploy is waiting for a retry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deploy_version: Option<String>,
@@ -169,10 +177,11 @@ enum Storage {
         _lock: Option<File>,
     },
     Cloud {
-        api: Box<dyn ObjectStore>,
+        api: Box<AmazonS3>,
         rt: Runtime,
         prefix: String,
-        locked: bool,
+        lock_etag: Option<String>,
+        state_version: RefCell<Option<UpdateVersion>>,
     },
 }
 pub struct Store {
@@ -211,19 +220,28 @@ impl Storage {
                     .trim_matches('/'),
                 ns
             );
-            if lock {
+            let lock_etag = if lock {
                 let key = Key::parse(format!("{prefix}/lock"))?;
-                let token = uuid::Uuid::new_v4().to_string();
-                rt.block_on(api.put_opts(&key, token.into_bytes().into(), PutMode::Create.into()))
+                let owner = crate::upload::lock_owner(p);
+                let result = rt
+                    .block_on(api.put_opts(
+                        &key,
+                        serde_json::to_vec(&owner)?.into(),
+                        PutMode::Create.into(),
+                    ))
                     .context(
                         "acquiring exclusive S3 state lock; for an abandoned lock see README",
                     )?;
-            }
+                Some(result.e_tag.context("S3 lock has no ETag")?)
+            } else {
+                None
+            };
             Storage::Cloud {
                 api,
                 rt,
                 prefix,
-                locked: lock,
+                lock_etag,
+                state_version: RefCell::new(None),
             }
         } else {
             let dir = p.root.join(".rivet").join(ns);
@@ -275,10 +293,22 @@ impl Storage {
                 Err(e) => Err(e.into()),
             },
             Storage::Cloud {
-                api, rt, prefix, ..
+                api,
+                rt,
+                prefix,
+                state_version,
+                ..
             } => rt.block_on(async {
                 match api.get(&Key::parse(format!("{prefix}/{key}"))?).await {
-                    Ok(r) => Ok(Some(r.bytes().await?.to_vec())),
+                    Ok(r) => {
+                        if key == "state.json" {
+                            *state_version.borrow_mut() = Some(UpdateVersion {
+                                version: r.meta.version.clone(),
+                                e_tag: r.meta.e_tag.clone(),
+                            });
+                        }
+                        Ok(Some(r.bytes().await?.to_vec()))
+                    }
                     Err(object_store::Error::NotFound { .. }) => Ok(None),
                     Err(e) => Err(e.into()),
                 }
@@ -317,9 +347,31 @@ impl Store {
             }
             Storage::Local { dir, .. } => atomic(&dir.join(key), &bytes),
             Storage::Cloud {
-                api, rt, prefix, ..
+                api,
+                rt,
+                prefix,
+                lock_etag,
+                state_version,
             } => {
-                rt.block_on(api.put(&Key::parse(format!("{prefix}/{key}"))?, bytes.into()))?;
+                let lock = Key::parse(format!("{prefix}/lock"))?;
+                let current = rt.block_on(api.get(&lock))?;
+                ensure!(
+                    lock_etag.is_some() && current.meta.e_tag == *lock_etag,
+                    "S3 lock owner changed"
+                );
+                let path = Key::parse(format!("{prefix}/{key}"))?;
+                if key == "state.json" {
+                    let mode = state_version
+                        .borrow()
+                        .clone()
+                        .map_or(PutMode::Create, PutMode::Update);
+                    let saved = rt
+                        .block_on(api.put_opts(&path, bytes.into(), mode.into()))
+                        .context("saving checkpoint conditionally")?;
+                    *state_version.borrow_mut() = Some(saved.into());
+                } else {
+                    rt.block_on(api.put(&path, bytes.into()))?;
+                }
                 Ok(())
             }
         }
@@ -380,11 +432,36 @@ impl Drop for Storage {
             api,
             rt,
             prefix,
-            locked: true,
+            lock_etag: Some(etag),
+            ..
         } = self
-            && let Err(e) = rt.block_on(api.delete(&Key::from(format!("{prefix}/lock"))))
         {
-            eprintln!("S3 lock release failed: {e}")
+            // object_store::delete lacks If-Match. Sign only this DELETE and
+            // never include the signed URL in an error message.
+            let release = || -> Result<()> {
+                let url = rt.block_on(api.signed_url(
+                    reqwest::Method::DELETE,
+                    &Key::from(format!("{prefix}/lock")),
+                    std::time::Duration::from_secs(60),
+                ))?;
+                let response = reqwest::blocking::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(std::time::Duration::from_secs(30))
+                    .build()?
+                    .delete(url)
+                    .header(reqwest::header::IF_MATCH, etag.as_str())
+                    .send()
+                    .map_err(reqwest::Error::without_url)?;
+                ensure!(
+                    response.status().is_success(),
+                    "conditional delete returned {}",
+                    response.status()
+                );
+                Ok(())
+            };
+            if let Err(e) = release() {
+                eprintln!("S3 lock release failed: {e}");
+            }
         }
     }
 }
