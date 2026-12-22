@@ -229,7 +229,16 @@ class API(BaseHTTPRequestHandler):
         if path == "/assets/v1/assets/201" and "updateMask=" not in self.path:
             self.server.requests_started += 1
             if self.server.interrupt == "reject":
-                return self.reply({"message": "fixture rejected before upload"}, 413)
+                self.reply({"message": "fixture rejected before upload"}, 413)
+                # Deliver the response before reading the body. Drain in-flight
+                # bytes afterward so closing with unread data cannot reset TCP
+                # and discard the response on macOS. The drop case tests a reset.
+                self.wfile.flush()
+                try:
+                    self.rfile.read(int(self.headers["Content-Length"]))
+                except ConnectionResetError:
+                    pass
+                return
             if self.server.interrupt == "drop":
                 self.rfile.read(128)
                 self.close_connection = True
