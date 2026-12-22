@@ -9,6 +9,8 @@ Use these steps from your own GitHub Actions workflows. Install the Rivet CLI on
 | `ur-lucky/rivet/actions/publish@actions-v0.1.0` | Publish externally built place files directly. | `place`, `file` |
 | `ur-lucky/rivet/actions/rollback@actions-v0.1.0` | Restore the specified Rivet release. | `release` (required), `place`, `before` |
 
+Rivet 0.4.0 and the action at `v0.4.0` also support `upload-source`, `retry-upload` and `resume-upload` on deploy. Use [the CLI recovery protocol](../docs/upload-recovery.md) to choose a safe action. Older pins retain their existing inputs.
+
 ### A deploy step
 
 In a job that checks out your project, installs its toolchain and produces or downloads its place build, add this step with your environment, place key, and artifact path. Create the Roblox credentials before running it. [API key setup and required permissions](../docs/api-keys.md)
@@ -26,7 +28,7 @@ In a job that checks out your project, installs its toolchain and produces or do
     RIVET_READ_API_KEY: ${{ secrets.RIVET_READ_API_KEY }} # Optional
 ```
 
-If your project uses Rokit, run `rokit add ur-lucky/rivet@0.3.2` and commit the updated `rokit.toml`. Run `actions/checkout` followed by `paradoxum-games/setup-rokit@v3` before using the Rivet steps. Other installers work if they put `rivet` on `PATH`. Pin the action reference independently from the CLI version. A full action commit SHA also works. [Complete deploy workflow](../examples/github-actions/deploy.yml) · [Rokit setup](https://github.com/paradoxum-games/setup-rokit)
+If your project uses Rokit, run `rokit add ur-lucky/rivet@0.4.0` and commit the updated `rokit.toml`. Run `actions/checkout` followed by `paradoxum-games/setup-rokit@v3` before using the Rivet steps. Other installers work if they put `rivet` on `PATH`. Pin the action reference independently from the CLI version. A full action commit SHA also works. [Complete deploy workflow](../examples/github-actions/deploy.yml) · [Rokit setup](https://github.com/paradoxum-games/setup-rokit)
 
 ### Inputs and credentials
 

@@ -14,6 +14,13 @@ test('deploy preserves paths and version strings as individual arguments', () =>
   assert.ok(argsFor('deploy', input({ 'accept-private-server-price': 'true' })).includes('--accept-private-server-price'));
 });
 
+test('deploy passes recovery identity and source without a shell', () => {
+  const source = JSON.stringify({run_id: 140, sha: 'a'.repeat(40)});
+  assert.deepEqual(argsFor('deploy', input({'upload-source': source, 'retry-upload': 'id'})),
+    ['--env=staging', 'deploy', '--upload-source=' + source, '--retry-upload=id']);
+  assert.equal(argsFor('deploy', input({'resume-upload': 'id'})).at(-1), '--resume-upload=id');
+});
+
 test('provision reserves IDs with both CLI interfaces', () => {
   assert.deepEqual(argsFor('provision', input(), true), ['--env=staging', 'provision', '--reserve-ids']);
   assert.deepEqual(argsFor('provision', input(), false), ['--env=staging', 'provision']);

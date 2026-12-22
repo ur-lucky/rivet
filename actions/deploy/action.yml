@@ -27,6 +27,15 @@ inputs:
   file:
     description: Path to a built .rbxl or .rbxlx for a single target.
     required: false
+  upload-source:
+    description: Verified single-place dev or staging source as JSON (Rivet 0.4+).
+    required: false
+  retry-upload:
+    description: Exact unconfirmed release to retry with this source (Rivet 0.4+).
+    required: false
+  resume-upload:
+    description: Reconcile this exact release without starting a new upload (Rivet 0.4+).
+    required: false
 outputs:
   status:
     description: Result of the Rivet step (success, build_required, recovery_required, or failed).

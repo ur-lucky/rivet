@@ -6,7 +6,7 @@ const { createInterface } = require('node:readline');
 
 const stringOptions = {
   provision: ['version', 'badge-budget'],
-  deploy: ['version', 'badge-budget', 'place', 'file'],
+  deploy: ['version', 'badge-budget', 'place', 'file', 'upload-source', 'retry-upload', 'resume-upload'],
   publish: ['place', 'file'],
   rollback: ['place'],
 };
